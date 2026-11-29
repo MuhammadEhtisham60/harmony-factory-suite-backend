@@ -156,12 +156,49 @@ def calculate_stock_aggregates(stock):
 
     # Calculate outcome valuation: outcome weight in lb multiplied by rate per lb in yarn stock
     total_outcome_value = (total_outcome_weight_lb * simple_price).quantize(Decimal("0.000001"))
-    # Calculate return valuation: sum of return_total_rate from contributing intakes if available, else return_weight_lb * simple_price
-    intakes_return_val = stock.intakes.aggregate(s=Sum("return_total_rate"))["s"]
-    if intakes_return_val is not None and intakes_return_val > Decimal("0.000000"):
-        total_return_value = Decimal(str(intakes_return_val)).quantize(Decimal("0.000001"))
+
+    # Value returned bags & cones at the EXACT outgoing price/rate at which each YarnOutcome was dispatched
+    from factory.yarn.yarn_intake.serializers import resolve_yarn_outcome_rate_per_lb
+
+    sizing_returns = (
+        SizingOutcome.objects.filter(
+            Q(yarn_outcome__stock=stock) | Q(yarn_outcome__items__yarn_intake__stock=stock)
+        )
+        .select_related("yarn_outcome")
+        .distinct()
+    )
+    total_return_value_at_out_price = Decimal("0.000000")
+    for so in sizing_returns:
+        ret_bags = Decimal(str(so.return_bags or 0))
+        ret_cones = Decimal(str(so.return_cones or 0))
+        if ret_bags <= 0 and ret_cones <= 0:
+            continue
+        yo = so.yarn_outcome
+        out_rate_per_lb = resolve_yarn_outcome_rate_per_lb(yo) if yo else Decimal("0.000000")
+        if out_rate_per_lb <= Decimal("0.000000"):
+            out_rate_per_lb = simple_price
+
+        yo_bags = Decimal(str(getattr(yo, "outcome_bags", 0) or 0))
+        yo_cones_per_bag = Decimal(str(getattr(yo, "outcome_cones_per_bag", 0) or 0))
+        yo_weight_kg = Decimal(str(getattr(yo, "outcome_weight_kg", 0) or 0))
+        wpb = (yo_weight_kg / yo_bags) if (yo_bags > 0 and yo_weight_kg > 0) else avg_weight_per_bag
+        cpb = yo_cones_per_bag if yo_cones_per_bag > 0 else avg_cones_per_bag
+        wpc = (wpb / cpb) if cpb > 0 else avg_weight_per_cone
+
+        so_ret_weight_kg = (ret_bags * wpb) + (ret_cones * wpc)
+        so_ret_weight_lb = so_ret_weight_kg * LB_PER_KG
+        total_return_value_at_out_price += so_ret_weight_lb * out_rate_per_lb
+
+    total_return_value_at_out_price = total_return_value_at_out_price.quantize(Decimal("0.000001"))
+
+    if total_return_value_at_out_price > Decimal("0.000000"):
+        total_return_value = total_return_value_at_out_price
     else:
-        total_return_value = (return_weight_lb * simple_price).quantize(Decimal("0.000001"))
+        intakes_return_val = stock.intakes.aggregate(s=Sum("return_total_rate"))["s"]
+        if intakes_return_val is not None and intakes_return_val > Decimal("0.000000"):
+            total_return_value = Decimal(str(intakes_return_val)).quantize(Decimal("0.000001"))
+        else:
+            total_return_value = (return_weight_lb * simple_price).quantize(Decimal("0.000001"))
 
     # Average price per bag across all intake entries received into this stock pool
     if total_intake_bags > 0 and total_intake_rate > Decimal("0.000000"):
@@ -169,15 +206,31 @@ def calculate_stock_aggregates(stock):
     else:
         avg_price_per_bag = Decimal("0.000000")
 
-    # Remaining total price: remaining bags multiplied by average price of all entries
-    if available_boxes > 0 and avg_price_per_bag > Decimal("0.000000"):
+    # Remaining total price:
+    # Un-dispatched bags valued at avg_price_per_bag + returned bags & cones valued at their exact outgoing price
+    net_non_returned_bags = max(0, total_intake_bags - total_outcome_bags)
+    if total_return_value > Decimal("0.000000") and (total_return_bags > 0 or total_return_cones > 0):
+        base_remaining_val = (
+            Decimal(str(net_non_returned_bags)) * avg_price_per_bag
+            if net_non_returned_bags > 0 and avg_price_per_bag > Decimal("0.000000")
+            else Decimal("0.000000")
+        )
+        remaining_total_price = (base_remaining_val + total_return_value).quantize(Decimal("0.000001"))
+    elif available_cones > 0 and avg_cones_per_bag > Decimal("0.000000") and avg_price_per_bag > Decimal("0.000000"):
+        avg_price_per_cone = avg_price_per_bag / avg_cones_per_bag
+        remaining_total_price = (Decimal(str(available_cones)) * avg_price_per_cone).quantize(Decimal("0.000001"))
+    elif available_boxes > 0 and avg_price_per_bag > Decimal("0.000000"):
         remaining_total_price = (Decimal(str(available_boxes)) * avg_price_per_bag).quantize(Decimal("0.000001"))
+    elif available_weight_lb > Decimal("0.000000") and simple_price > Decimal("0.000000"):
+        remaining_total_price = (available_weight_lb * simple_price).quantize(Decimal("0.000001"))
     else:
         remaining_total_price = Decimal("0.000000")
 
-    # Price per bag: calculated by remaining_total_price divided by remaining_bags
+    # Price per bag: calculated by remaining_total_price divided by remaining_bags (or avg_price_per_bag when only loose cones remain)
     if available_boxes > 0 and remaining_total_price > Decimal("0.000000"):
         stock_price = (remaining_total_price / Decimal(str(available_boxes))).quantize(Decimal("0.000001"))
+    elif available_cones > 0 and avg_price_per_bag > Decimal("0.000000"):
+        stock_price = avg_price_per_bag
     else:
         stock_price = Decimal("0.000000")
 
