@@ -68,7 +68,6 @@ class BeamViewSet(ModelViewSet):
     search_fields = [
         "beam_name",
         "beam_number",
-        "beam_code",
         "yarn_count",
         "production_order",
     ]
