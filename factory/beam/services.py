@@ -41,6 +41,11 @@ def load_beam_onto_loom(
     production_per_day=None,
     loom_rpm=None,
     working_hours=None,
+    weft_cost=None,
+    sizing_bill=None,
+    likhai_cost=None,
+    production_meters=None,
+    expected_length=None,
     installation_date=None,
     user=None,
     request=None,
@@ -173,8 +178,35 @@ def load_beam_onto_loom(
                     defaults=cn_defaults
                 )
 
+            # Derive default production set costs safely if caller didn't pass explicit values
+            resolved_weft_cost = weft_cost
+            if resolved_weft_cost is None and sizing_outcome and getattr(sizing_outcome, "yarn_outcome", None):
+                yo = sizing_outcome.yarn_outcome
+                yo_total = Decimal(str(getattr(yo, "total_price", None) or 0))
+                if yo_total <= Decimal("0"):
+                    from factory.yarn.yarn_intake.serializers import resolve_yarn_outcome_rate_per_lb
+                    yo_wt_lb = Decimal(str(getattr(yo, "outcome_weight_lb", None) or 0))
+                    yo_rate = resolve_yarn_outcome_rate_per_lb(yo)
+                    if yo_wt_lb > Decimal("0") and yo_rate > Decimal("0"):
+                        yo_total = (yo_wt_lb * yo_rate).quantize(Decimal("0.000001"))
+                resolved_weft_cost = yo_total
+
+            resolved_sizing_bill = sizing_bill
+            if resolved_sizing_bill is None and sizing_outcome:
+                resolved_sizing_bill = Decimal(str(getattr(sizing_outcome, "total_rate", None) or 0))
+
+            resolved_likhai_cost = likhai_cost if likhai_cost is not None else (lakhai if lakhai is not None else Decimal("0"))
+            resolved_prod_meters = production_meters
+            if resolved_prod_meters is None:
+                if expected_length is not None and Decimal(str(expected_length or 0)) > Decimal("0"):
+                    resolved_prod_meters = expected_length
+                elif sizing_outcome and getattr(sizing_outcome, "set_length_meter", None):
+                    resolved_prod_meters = sizing_outcome.set_length_meter
+                else:
+                    resolved_prod_meters = Decimal("0")
+
             # Create BeamLoading record
-            loading = BeamLoading.objects.create(
+            loading = BeamLoading(
                 sizing_outcome=sizing_outcome,
                 beam=beam,
                 loom=loom,
@@ -187,11 +219,18 @@ def load_beam_onto_loom(
                 production_per_day=production_per_day,
                 loom_rpm=loom_rpm,
                 working_hours=working_hours or 24,
+                expected_length=expected_length,
+                weft_cost=Decimal(str(resolved_weft_cost or 0)),
+                sizing_bill=Decimal(str(resolved_sizing_bill or 0)),
+                likhai_cost=Decimal(str(resolved_likhai_cost or 0)),
+                production_meters=Decimal(str(resolved_prod_meters or 0)),
                 installation_date=installation_date,
                 status=BeamLoading.StatusChoices.LOADED,
                 created_by=user,
                 updated_by=user,
             )
+            loading.recalculate_set_costs()
+            loading.save()
 
             # Update Beam and Loom statuses
             beam.status = Beam.StatusChoices.IN_PRODUCTION

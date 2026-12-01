@@ -556,7 +556,17 @@ class ClothStockViewSet(ModelViewSet):
             clean_qs = clean_qs.filter(stock_date__lte=date_to)
             defected_qs = defected_qs.filter(stock_date__lte=date_to)
 
-        clean = clean_qs.aggregate(total=Sum("total_length"))["total"] or Decimal("0")
+        clean_agg = clean_qs.aggregate(
+            total=Sum("total_length"),
+            total_cost=Sum("total_cost"),
+        )
+        clean = clean_agg["total"] or Decimal("0")
+        total_stock_cost = clean_agg["total_cost"] or Decimal("0")
+        avg_cost_per_meter = (
+            (total_stock_cost / clean).quantize(Decimal("0.000001"))
+            if clean > Decimal("0")
+            else Decimal("0.000000")
+        )
         defected = defected_qs.aggregate(total=Sum("total_length"))["total"] or Decimal("0")
         return Response({
             "success": True,
@@ -564,6 +574,10 @@ class ClothStockViewSet(ModelViewSet):
                 "totalCleanLength": str(clean),
                 "totalDefectedLength": str(defected),
                 "totalLength": str(clean + defected),
+                "totalStockCost": str(total_stock_cost),
+                "total_stock_cost": str(total_stock_cost),
+                "averageCostPerMeter": str(avg_cost_per_meter),
+                "average_cost_per_meter": str(avg_cost_per_meter),
                 "clothCount": ClothStock.objects.count(),
             },
         })

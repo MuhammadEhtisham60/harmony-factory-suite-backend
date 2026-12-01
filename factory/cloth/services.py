@@ -257,23 +257,111 @@ def validate_patch_allocation(
     return alloc_dec
 
 
+def resolve_patch_unit_cost_per_meter(cloth_patch):
+    """
+    Resolve the authoritative cost per meter (Rs./m) for a ClothPatch from its
+    originating BeamLoading production set:
+      Total Set Cost = Weft Cost + Sizing Bill + Likhai Cost
+      Cost Per Meter = Total Set Cost / Total Fabric Meters Produced
+    Safely handles zero meters and missing/null cost values.
+    """
+    loading = getattr(cloth_patch, "beam_loading", None)
+    if not loading:
+        return Decimal("0.000000")
+
+    if loading.cost_per_meter is not None and Decimal(str(loading.cost_per_meter)) > Decimal("0"):
+        return Decimal(str(loading.cost_per_meter)).quantize(Decimal("0.000001"))
+
+    total_set_cost = Decimal(str(loading.total_set_cost or 0))
+    if total_set_cost <= Decimal("0"):
+        weft = Decimal(str(loading.weft_cost or 0))
+        sizing = Decimal(str(loading.sizing_bill or 0))
+        likhai = Decimal(str(loading.likhai_cost or loading.lakhai or 0))
+        so = getattr(loading, "sizing_outcome", None)
+        if weft <= Decimal("0") and so and getattr(so, "yarn_outcome", None):
+            weft = Decimal(str(getattr(so.yarn_outcome, "total_price", None) or 0))
+        if sizing <= Decimal("0") and so:
+            sizing = Decimal(str(getattr(so, "total_rate", None) or 0))
+        total_set_cost = weft + sizing + likhai
+
+    if total_set_cost <= Decimal("0"):
+        return Decimal("0.000000")
+
+    meters = Decimal(str(loading.production_meters or 0))
+    if meters <= Decimal("0") and loading.expected_length is not None and Decimal(str(loading.expected_length)) > Decimal("0"):
+        meters = Decimal(str(loading.expected_length))
+    if meters <= Decimal("0"):
+        patch_sum = (
+            ClothPatch.objects.filter(beam_loading=loading)
+            .aggregate(s=Sum("productive_length"))["s"]
+            or Decimal("0")
+        )
+        meters = patch_sum
+
+    if meters <= Decimal("0"):
+        return Decimal("0.000000")
+
+    return (total_set_cost / meters).quantize(Decimal("0.000001"))
+
+
 def sync_cloth_stock_clean_total(cloth_stock_or_id):
     """
-    Transactionally recalculates ClothStock.total_length as the exact sum of
-    all linked CleanClothStock records.
-    Never includes defected stock in total_length.
+    Transactionally recalculates ClothStock cumulative totals from all linked
+    CleanClothStock records:
+      - total_length = SUM(clean.total_length)
+      - total_stock_cost = SUM(clean.total_cost)
+      - average_cost_per_meter = total_stock_cost / total_length (0 if total_length <= 0)
+    Never includes defected stock in total_length or total_stock_cost.
     """
     stock_id = cloth_stock_or_id.id if hasattr(cloth_stock_or_id, "id") else cloth_stock_or_id
     with transaction.atomic():
         stock = ClothStock.objects.select_for_update().get(id=stock_id)
-        clean_sum = (
-            CleanClothStock.objects.filter(cloth_stock=stock)
-            .aggregate(s=Sum("total_length"))["s"]
-            or Decimal("0.000000")
+        agg = CleanClothStock.objects.filter(cloth_stock=stock).aggregate(
+            total_len=Sum("total_length"),
+            total_cost=Sum("total_cost"),
         )
+        clean_sum = agg["total_len"] or Decimal("0.000000")
+        cost_sum = agg["total_cost"] or Decimal("0.000000")
+        if clean_sum > Decimal("0"):
+            avg_cost = (cost_sum / clean_sum).quantize(Decimal("0.000001"))
+        else:
+            avg_cost = Decimal("0.000000")
+
         stock.total_length = clean_sum
-        stock.save(update_fields=["total_length", "updated_at"])
+        stock.total_stock_cost = cost_sum.quantize(Decimal("0.000001"))
+        stock.average_cost_per_meter = avg_cost
+        stock.save(update_fields=["total_length", "total_stock_cost", "average_cost_per_meter", "updated_at"])
         return stock
+
+
+def sync_beam_loading_stock_costs(beam_loading_or_id):
+    """
+    When a BeamLoading's production set costs are edited, atomically resynchronize
+    all linked CleanClothStock records and their consolidated ClothStock totals.
+    Prevents duplicate cost additions or stale weighted averages.
+    """
+    loading_id = beam_loading_or_id.id if hasattr(beam_loading_or_id, "id") else beam_loading_or_id
+    with transaction.atomic():
+        clean_records = list(
+            CleanClothStock.objects
+            .select_for_update()
+            .select_related("cloth_stock", "cloth_patch__beam_loading__sizing_outcome__yarn_outcome")
+            .filter(cloth_patch__beam_loading_id=loading_id)
+        )
+        if not clean_records:
+            return
+
+        affected_stock_ids = set()
+        for rec in clean_records:
+            unit_cost = resolve_patch_unit_cost_per_meter(rec.cloth_patch)
+            line_cost = (Decimal(str(rec.total_length or 0)) * unit_cost).quantize(Decimal("0.000001"))
+            rec.unit_cost_per_meter = unit_cost
+            rec.total_cost = line_cost
+            rec.save(update_fields=["unit_cost_per_meter", "total_cost", "updated_at"])
+            affected_stock_ids.add(rec.cloth_stock_id)
+
+        for sid in affected_stock_ids:
+            sync_cloth_stock_clean_total(sid)
 
 
 def create_clean_cloth_stock(
@@ -298,7 +386,12 @@ def create_clean_cloth_stock(
             raise ValidationError({"cloth_stock": [f"ClothStock #{stock_id} does not exist."]})
 
         try:
-            cloth_patch = ClothPatch.objects.select_for_update().select_related("cloth_name").get(id=patch_id)
+            cloth_patch = (
+                ClothPatch.objects
+                .select_for_update()
+                .select_related("cloth_name", "beam_loading__sizing_outcome__yarn_outcome")
+                .get(id=patch_id)
+            )
         except ClothPatch.DoesNotExist:
             raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
 
@@ -308,10 +401,15 @@ def create_clean_cloth_stock(
             cloth_stock=cloth_stock,
         )
 
+        unit_cost = resolve_patch_unit_cost_per_meter(cloth_patch)
+        line_cost = (alloc_dec * unit_cost).quantize(Decimal("0.000001"))
+
         clean_record = CleanClothStock.objects.create(
             cloth_stock=cloth_stock,
             cloth_patch=cloth_patch,
             total_length=alloc_dec,
+            unit_cost_per_meter=unit_cost,
+            total_cost=line_cost,
             stock_date=stock_date,
             remarks=remarks or "",
             created_by=user,
@@ -371,7 +469,14 @@ def update_clean_cloth_stock(
                 exclude_clean_id=clean_rec.id,
             )
             clean_rec.total_length = alloc_dec
-            update_fields.append("total_length")
+            unit_cost = (
+                Decimal(str(clean_rec.unit_cost_per_meter))
+                if clean_rec.unit_cost_per_meter and Decimal(str(clean_rec.unit_cost_per_meter)) > Decimal("0")
+                else resolve_patch_unit_cost_per_meter(patch)
+            )
+            clean_rec.unit_cost_per_meter = unit_cost
+            clean_rec.total_cost = (alloc_dec * unit_cost).quantize(Decimal("0.000001"))
+            update_fields.extend(["total_length", "unit_cost_per_meter", "total_cost"])
 
         if stock_date is not None:
             clean_rec.stock_date = stock_date

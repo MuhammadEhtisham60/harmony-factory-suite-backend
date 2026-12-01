@@ -40,6 +40,12 @@ class YarnOutcomeMinSerializer(serializers.ModelSerializer):
     b_grade_weight_kg = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
     ratePerLb = serializers.SerializerMethodField()
     rate_per_lb = serializers.SerializerMethodField()
+    totalPrice = serializers.SerializerMethodField()
+    total_price = serializers.SerializerMethodField()
+    outcomeWeightLb = serializers.DecimalField(source="outcome_weight_lb", max_digits=15, decimal_places=6, read_only=True)
+    outcome_weight_lb = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
+    outcomeWeightKg = serializers.DecimalField(source="outcome_weight_kg", max_digits=15, decimal_places=6, read_only=True)
+    outcome_weight_kg = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
     status = serializers.CharField(read_only=True)
 
     class Meta:
@@ -71,6 +77,12 @@ class YarnOutcomeMinSerializer(serializers.ModelSerializer):
             "processingUnitName",
             "ratePerLb",
             "rate_per_lb",
+            "totalPrice",
+            "total_price",
+            "outcomeWeightLb",
+            "outcome_weight_lb",
+            "outcomeWeightKg",
+            "outcome_weight_kg",
             "status",
         ]
 
@@ -80,6 +92,19 @@ class YarnOutcomeMinSerializer(serializers.ModelSerializer):
 
     def get_rate_per_lb(self, obj):
         return self.get_ratePerLb(obj)
+
+    def get_totalPrice(self, obj):
+        total = Decimal(str(getattr(obj, "total_price", None) or 0))
+        if total > Decimal("0"):
+            return str(total.quantize(Decimal("0.000001")))
+        wt_lb = Decimal(str(getattr(obj, "outcome_weight_lb", None) or 0))
+        rate = Decimal(self.get_ratePerLb(obj) or 0)
+        if wt_lb > Decimal("0") and rate > Decimal("0"):
+            return str((wt_lb * rate).quantize(Decimal("0.000001")))
+        return "0.000000"
+
+    def get_total_price(self, obj):
+        return self.get_totalPrice(obj)
 
     def get_yarnName(self, obj):
         if obj.stock and obj.stock.yarn_name:

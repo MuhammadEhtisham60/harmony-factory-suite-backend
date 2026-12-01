@@ -484,6 +484,12 @@ class ClothStockSerializer(serializers.ModelSerializer):
     total_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
     totalLength = serializers.DecimalField(source="total_length", max_digits=15, decimal_places=6, read_only=True)
 
+    total_stock_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+    totalStockCost = serializers.DecimalField(source="total_stock_cost", max_digits=18, decimal_places=6, read_only=True)
+
+    average_cost_per_meter = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+    averageCostPerMeter = serializers.DecimalField(source="average_cost_per_meter", max_digits=18, decimal_places=6, read_only=True)
+
     defected_total_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
     defectedTotalLength = serializers.DecimalField(source="defected_total_length", max_digits=15, decimal_places=6, read_only=True)
 
@@ -508,6 +514,10 @@ class ClothStockSerializer(serializers.ModelSerializer):
             "clothNameId",
             "total_length",
             "totalLength",
+            "total_stock_cost",
+            "totalStockCost",
+            "average_cost_per_meter",
+            "averageCostPerMeter",
             "defected_total_length",
             "defectedTotalLength",
             "clean_record_count",
@@ -567,6 +577,14 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
     totalLength = serializers.DecimalField(source="total_length", max_digits=15, decimal_places=6)
     total_length = serializers.DecimalField(max_digits=15, decimal_places=6, required=False)
 
+    unitCostPerMeter = serializers.DecimalField(source="unit_cost_per_meter", max_digits=18, decimal_places=6, read_only=True)
+    unit_cost_per_meter = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+
+    totalCost = serializers.DecimalField(source="total_cost", max_digits=18, decimal_places=6, read_only=True)
+    total_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+
+    setCostBreakdown = serializers.SerializerMethodField()
+
     stockDate = serializers.DateField(source="stock_date")
     stock_date = serializers.DateField(required=False)
 
@@ -601,6 +619,11 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "patch_productive_length",
             "totalLength",
             "total_length",
+            "unitCostPerMeter",
+            "unit_cost_per_meter",
+            "totalCost",
+            "total_cost",
+            "setCostBreakdown",
             "stockDate",
             "stock_date",
             "remarks",
@@ -656,6 +679,20 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
 
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
+
+    def get_setCostBreakdown(self, obj):
+        loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
+        if not loading:
+            return None
+        return {
+            "beamLoadingId": loading.id,
+            "weftCost": str(loading.weft_cost or Decimal("0.000000")),
+            "sizingBill": str(loading.sizing_bill or Decimal("0.000000")),
+            "likhaiCost": str(loading.likhai_cost or loading.lakhai or Decimal("0.000000")),
+            "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
+            "productionMeters": str(loading.production_meters or Decimal("0.000000")),
+            "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
+        }
 
     def get_createdBy(self, obj):
         if obj.created_by:
@@ -914,6 +951,20 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
 
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
+
+    def get_setCostBreakdown(self, obj):
+        loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
+        if not loading:
+            return None
+        return {
+            "beamLoadingId": loading.id,
+            "weftCost": str(loading.weft_cost or Decimal("0.000000")),
+            "sizingBill": str(loading.sizing_bill or Decimal("0.000000")),
+            "likhaiCost": str(loading.likhai_cost or loading.lakhai or Decimal("0.000000")),
+            "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
+            "productionMeters": str(loading.production_meters or Decimal("0.000000")),
+            "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
+        }
 
     def get_createdBy(self, obj):
         if obj.created_by:

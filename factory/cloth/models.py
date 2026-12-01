@@ -257,6 +257,20 @@ class ClothStock(models.Model):
         help_text="Total clean stock length in meters (Clean stock only; never includes defected stock)"
     )
 
+    total_stock_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Cumulative total cost (Rs.) of all clean fabric currently in stock"
+    )
+
+    average_cost_per_meter = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Weighted average cost per meter = total_stock_cost / total_length"
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -310,6 +324,20 @@ class CleanClothStock(models.Model):
         max_digits=15,
         decimal_places=6,
         help_text="Clean cloth length in meters (> 0)"
+    )
+
+    unit_cost_per_meter = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Production set cost per meter (Rs./m) applied to this stock-in record"
+    )
+
+    total_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total cost contribution (Rs.) of this stock record = total_length * unit_cost_per_meter"
     )
 
     stock_date = models.DateField(

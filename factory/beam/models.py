@@ -258,6 +258,84 @@ class BeamLoading(models.Model):
         help_text="Working hours per day"
     )
 
+    # ── Production Set Cost Breakdown (Additive) ──────────────────────────
+    weft_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total cost of all yarn bags used for sizing"
+    )
+
+    sizing_bill = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total bill/charges for the sizing process"
+    )
+
+    likhai_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total Likhai charges for the production set"
+    )
+
+    total_set_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total Set Cost = Weft Cost + Sizing Bill + Likhai Cost"
+    )
+
+    production_meters = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total fabric meters produced/expected for this production set"
+    )
+
+    cost_per_meter = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Cost Per Meter = Total Set Cost / Total Fabric Meters Produced"
+    )
+
+    def recalculate_set_costs(self):
+        """
+        Safely compute total_set_cost and cost_per_meter from the three
+        individual production set cost components (weft_cost, sizing_bill, likhai_cost).
+        Handles zero meters and missing/null values safely.
+        """
+        weft = Decimal(str(self.weft_cost or 0))
+        sizing = Decimal(str(self.sizing_bill or 0))
+        likhai = Decimal(str(self.likhai_cost or 0))
+        if likhai <= Decimal("0") and self.lakhai is not None and Decimal(str(self.lakhai)) > Decimal("0"):
+            likhai = Decimal(str(self.lakhai))
+            self.likhai_cost = likhai.quantize(Decimal("0.000001"))
+
+        if weft < Decimal("0"):
+            weft = Decimal("0")
+        if sizing < Decimal("0"):
+            sizing = Decimal("0")
+        if likhai < Decimal("0"):
+            likhai = Decimal("0")
+
+        self.weft_cost = weft.quantize(Decimal("0.000001"))
+        self.sizing_bill = sizing.quantize(Decimal("0.000001"))
+        self.likhai_cost = likhai.quantize(Decimal("0.000001"))
+        self.total_set_cost = (weft + sizing + likhai).quantize(Decimal("0.000001"))
+
+        meters = Decimal(str(self.production_meters or 0))
+        if meters <= Decimal("0") and self.expected_length is not None and Decimal(str(self.expected_length)) > Decimal("0"):
+            meters = Decimal(str(self.expected_length))
+            self.production_meters = meters.quantize(Decimal("0.000001"))
+
+        if meters > Decimal("0"):
+            self.cost_per_meter = (self.total_set_cost / meters).quantize(Decimal("0.000001"))
+        else:
+            self.cost_per_meter = Decimal("0.000000")
+
     @property
     def warp_count(self):
         return self.cloth_name.warp_count if self.cloth_name else ""

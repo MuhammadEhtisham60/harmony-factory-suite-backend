@@ -538,6 +538,80 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
+    weftCost = serializers.DecimalField(
+        source="weft_cost",
+        max_digits=18,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    weft_cost = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    sizingBill = serializers.DecimalField(
+        source="sizing_bill",
+        max_digits=18,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    sizing_bill = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    likhaiCost = serializers.DecimalField(
+        source="likhai_cost",
+        max_digits=18,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    likhai_cost = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    totalSetCost = serializers.DecimalField(
+        source="total_set_cost",
+        max_digits=18,
+        decimal_places=6,
+        read_only=True,
+    )
+    total_set_cost = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        read_only=True,
+    )
+    productionMeters = serializers.DecimalField(
+        source="production_meters",
+        max_digits=15,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    production_meters = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    costPerMeter = serializers.DecimalField(
+        source="cost_per_meter",
+        max_digits=18,
+        decimal_places=6,
+        read_only=True,
+    )
+    cost_per_meter = serializers.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        read_only=True,
+    )
     installationDate = serializers.DateField(source="installation_date", required=False, allow_null=True)
 
     totalMetersProduced = serializers.SerializerMethodField()
@@ -605,6 +679,18 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             "loom_rpm",
             "workingHours",
             "working_hours",
+            "weftCost",
+            "weft_cost",
+            "sizingBill",
+            "sizing_bill",
+            "likhaiCost",
+            "likhai_cost",
+            "totalSetCost",
+            "total_set_cost",
+            "productionMeters",
+            "production_meters",
+            "costPerMeter",
+            "cost_per_meter",
             "installationDate",
             "status",
             "totalMetersProduced",
@@ -787,6 +873,10 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             "production_per_day": "productionPerDay",
             "loom_rpm": "loomRpm",
             "working_hours": "workingHours",
+            "weft_cost": "weftCost",
+            "sizing_bill": "sizingBill",
+            "likhai_cost": "likhaiCost",
+            "production_meters": "productionMeters",
         }
         for snake, camel in mapping.items():
             if snake in data and camel not in data:
@@ -861,6 +951,20 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             request=request,
             **validated_data,
         )
+
+    def update(self, instance, validated_data):
+        from factory.cloth.services import sync_beam_loading_stock_costs
+        request = self.context.get("request")
+        user = request.user if request and request.user and request.user.is_authenticated else None
+
+        for attr, val in validated_data.items():
+            setattr(instance, attr, val)
+        if user:
+            instance.updated_by = user
+        instance.recalculate_set_costs()
+        instance.save()
+        sync_beam_loading_stock_costs(instance)
+        return instance
 
 
 class BatchBeamLoadingSerializer(serializers.Serializer):
