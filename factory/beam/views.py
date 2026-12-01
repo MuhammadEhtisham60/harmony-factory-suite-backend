@@ -51,7 +51,15 @@ class BeamViewSet(ModelViewSet):
 
     queryset = (
         Beam.objects
-        .select_related("created_by", "updated_by")
+        .select_related(
+            "created_by",
+            "updated_by",
+            "sizing",
+            "warping",
+            "dispatched_yarn_outcome",
+            "dispatched_yarn_outcome__sizing",
+            "dispatched_yarn_outcome__warping",
+        )
         .prefetch_related(
             "sizing_assignments",
             "sizing_assignments__yarn_outcome",

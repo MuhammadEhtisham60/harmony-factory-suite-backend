@@ -34,11 +34,11 @@ class BeamFilter(django_filters.FilterSet):
     )
 
     sizing = django_filters.NumberFilter(
-        field_name="sizing_id"
+        method="filter_sizing"
     )
 
     warping = django_filters.NumberFilter(
-        field_name="warping_id"
+        method="filter_warping"
     )
 
     production_order = django_filters.CharFilter(
@@ -104,6 +104,16 @@ class BeamFilter(django_filters.FilterSet):
     class Meta:
         model = Beam
         fields = ["status", "production_order", "yarn_count", "width"]
+
+    def filter_sizing(self, queryset, name, value):  # noqa: ARG002
+        return queryset.filter(
+            Q(sizing_id=value) | Q(dispatched_yarn_outcome__sizing_id=value)
+        )
+
+    def filter_warping(self, queryset, name, value):  # noqa: ARG002
+        return queryset.filter(
+            Q(warping_id=value) | Q(dispatched_yarn_outcome__warping_id=value)
+        )
 
     def filter_search(self, queryset, name, value):  # noqa: ARG002
         return queryset.filter(

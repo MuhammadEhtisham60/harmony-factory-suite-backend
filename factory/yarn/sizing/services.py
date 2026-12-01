@@ -273,8 +273,16 @@ def assign_beams_to_outcome(outcome=None, beam_ids=None, user=None, request=None
                 if is_sizing_outcome:
                     # Beam has come back from sizing/warping; it is no longer pending on a dispatch
                     beam.dispatched_yarn_outcome = None
+                    beam.sizing = None
+                    beam.warping = None
+                else:
+                    beam.dispatched_yarn_outcome = yarn_outcome
+                    beam.sizing = getattr(yarn_outcome, "sizing", None)
+                    beam.warping = getattr(yarn_outcome, "warping", None)
                 beam.updated_by = user
-                beam.save(update_fields=["status", "dispatched_yarn_outcome", "updated_by", "updated_at"])
+                beam.save(update_fields=[
+                    "status", "dispatched_yarn_outcome", "sizing", "warping", "updated_by", "updated_at"
+                ])
 
             created_assignments = [assignment]
 
@@ -379,8 +387,12 @@ def mark_beams_as_sizing(yarn_outcome, beam_ids, user=None, request=None):
 
             beam.status = target_status
             beam.dispatched_yarn_outcome = yarn_outcome
+            beam.sizing = getattr(yarn_outcome, "sizing", None)
+            beam.warping = getattr(yarn_outcome, "warping", None)
             beam.updated_by = user
-            beam.save(update_fields=["status", "dispatched_yarn_outcome", "updated_by", "updated_at"])
+            beam.save(update_fields=[
+                "status", "dispatched_yarn_outcome", "sizing", "warping", "updated_by", "updated_at"
+            ])
 
         log_activity(
             request=request,
@@ -415,8 +427,12 @@ def revert_returned_beams_to_sizing(yarn_outcome, user=None):
             if beam.status == Beam.StatusChoices.LOADED:
                 beam.status = target_status
                 beam.dispatched_yarn_outcome = yarn_outcome
+                beam.sizing = getattr(yarn_outcome, "sizing", None)
+                beam.warping = getattr(yarn_outcome, "warping", None)
                 beam.updated_by = user
-                beam.save(update_fields=["status", "dispatched_yarn_outcome", "updated_by", "updated_at"])
+                beam.save(update_fields=[
+                    "status", "dispatched_yarn_outcome", "sizing", "warping", "updated_by", "updated_at"
+                ])
         assignment.delete()
 
 

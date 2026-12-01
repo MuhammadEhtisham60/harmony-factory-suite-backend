@@ -626,6 +626,8 @@ def reset_dispatched_beams_on_yarn_outcome_delete(sender, instance, **kwargs):
     ).update(
         status=Beam.StatusChoices.AVAILABLE,
         dispatched_yarn_outcome=None,
+        sizing=None,
+        warping=None,
     )
 
 

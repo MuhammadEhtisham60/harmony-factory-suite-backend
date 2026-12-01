@@ -64,6 +64,20 @@ def _resolve_beam_rate_per_lb(beam):
     return res
 
 
+def _apply_dispatched_unit_fallback(obj, ret):
+    """Fill sizing/warping fields from dispatched_yarn_outcome when not set directly on the beam."""
+    yo = getattr(obj, "dispatched_yarn_outcome", None)
+    if not yo:
+        return ret
+    if ret.get("sizing") is None and yo.sizing_id:
+        ret["sizing"] = yo.sizing_id
+        ret["sizingName"] = yo.sizing.sizing_name if yo.sizing else ""
+    if ret.get("warping") is None and yo.warping_id:
+        ret["warping"] = yo.warping_id
+        ret["warpingName"] = yo.warping.warping_name if yo.warping else ""
+    return ret
+
+
 class BeamListSerializer(serializers.ModelSerializer):
     """
     Lightweight serializer for list / table views.
@@ -88,6 +102,8 @@ class BeamListSerializer(serializers.ModelSerializer):
     rate_per_lb = serializers.SerializerMethodField()
     sizingName = serializers.CharField(source="sizing.sizing_name", read_only=True, default="")
     warpingName = serializers.CharField(source="warping.warping_name", read_only=True, default="")
+    dispatchedYarnOutcome = serializers.IntegerField(source="dispatched_yarn_outcome_id", read_only=True)
+    dispatched_yarn_outcome = serializers.IntegerField(source="dispatched_yarn_outcome_id", read_only=True)
     createdAt = serializers.DateTimeField(source="created_at", read_only=True)
     updatedAt = serializers.DateTimeField(source="updated_at", read_only=True)
     createdBy = serializers.SerializerMethodField()
@@ -112,6 +128,8 @@ class BeamListSerializer(serializers.ModelSerializer):
             "sizingName",
             "warping",
             "warpingName",
+            "dispatchedYarnOutcome",
+            "dispatched_yarn_outcome",
             "status",
             "createdBy",
             "updatedBy",
@@ -142,6 +160,9 @@ class BeamListSerializer(serializers.ModelSerializer):
                 "fullName": getattr(obj.updated_by, "full_name", obj.updated_by.username),
             }
         return None
+
+    def to_representation(self, instance):
+        return _apply_dispatched_unit_fallback(instance, super().to_representation(instance))
 
 
 class BeamDetailSerializer(serializers.ModelSerializer):
@@ -178,6 +199,8 @@ class BeamDetailSerializer(serializers.ModelSerializer):
     rate_per_lb = serializers.SerializerMethodField()
     sizingName = serializers.CharField(source="sizing.sizing_name", read_only=True, default="")
     warpingName = serializers.CharField(source="warping.warping_name", read_only=True, default="")
+    dispatchedYarnOutcome = serializers.IntegerField(source="dispatched_yarn_outcome_id", read_only=True)
+    dispatched_yarn_outcome = serializers.IntegerField(source="dispatched_yarn_outcome_id", read_only=True)
     createdAt = serializers.DateTimeField(source="created_at", read_only=True)
     updatedAt = serializers.DateTimeField(source="updated_at", read_only=True)
     createdBy = serializers.SerializerMethodField()
@@ -202,6 +225,8 @@ class BeamDetailSerializer(serializers.ModelSerializer):
             "sizingName",
             "warping",
             "warpingName",
+            "dispatchedYarnOutcome",
+            "dispatched_yarn_outcome",
             "status",
             "notes",
             "createdBy",
@@ -234,6 +259,9 @@ class BeamDetailSerializer(serializers.ModelSerializer):
                 "fullName": getattr(obj.updated_by, "full_name", obj.updated_by.username),
             }
         return None
+
+    def to_representation(self, instance):
+        return _apply_dispatched_unit_fallback(instance, super().to_representation(instance))
 
     # ------------------------------------------------------------------ #
     # Validation
