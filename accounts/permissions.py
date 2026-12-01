@@ -56,5 +56,9 @@ def require_permission(perm_code):
                 return False
             return request.user.has_perm_code(perm_code)
 
-    CustomPerm.__name__ = f"RequirePermission_{perm_code.replace('.', '_')}"
+    if isinstance(perm_code, (list, tuple, set)):
+        name_suffix = "_or_".join(str(p).replace(".", "_") for p in perm_code)
+    else:
+        name_suffix = str(perm_code).replace(".", "_")
+    CustomPerm.__name__ = f"RequirePermission_{name_suffix}"
     return CustomPerm

@@ -116,13 +116,47 @@ MODULE_PERMISSIONS = [
         ]
     },
     {
-        "module": "sizing",
-        "name": "Sizing",
+        "module": "suppliers",
+        "name": "Suppliers",
         "permissions": [
-            {"code": "sizing.view", "name": "View Sizing", "description": "View sizing records and sized beam logs"},
-            {"code": "sizing.add", "name": "Add Sizing Batch", "description": "Create new sizing batch"},
-            {"code": "sizing.edit", "name": "Edit Sizing Batch", "description": "Edit sizing chemicals and parameters"},
-            {"code": "sizing.delete", "name": "Delete Sizing Batch", "description": "Delete sizing records"},
+            {"code": "suppliers.view", "name": "View Suppliers", "description": "View supplier directory, balances, and ledgers"},
+            {"code": "suppliers.add", "name": "Add Supplier", "description": "Register new yarn and material suppliers"},
+            {"code": "suppliers.edit", "name": "Edit Supplier", "description": "Update supplier profiles, status, and ledger payments"},
+            {"code": "suppliers.delete", "name": "Delete Supplier", "description": "Delete inactive supplier records"},
+        ]
+    },
+    {
+        "module": "customers",
+        "name": "Customers",
+        "permissions": [
+            {"code": "customers.view", "name": "View Customers", "description": "View customer directory, dues, and cloth ledgers"},
+            {"code": "customers.add", "name": "Add Customer", "description": "Register new cloth buyers and customers"},
+            {"code": "customers.edit", "name": "Edit Customer", "description": "Update customer details, status, and receipts"},
+            {"code": "customers.delete", "name": "Delete Customer", "description": "Delete inactive customer records"},
+        ]
+    },
+    {
+        "module": "dropdown_values",
+        "name": "Dropdown Values",
+        "permissions": [
+            {"code": "dropdown_values.view", "name": "View Dropdown Values", "description": "View yarn names, yarn types, yarn counts, and inventory categories"},
+            {"code": "dropdown_values.add", "name": "Add Dropdown Value", "description": "Create new master dropdown values"},
+            {"code": "dropdown_values.edit", "name": "Edit Dropdown Value", "description": "Update existing dropdown values and status"},
+            {"code": "dropdown_values.delete", "name": "Delete Dropdown Value", "description": "Delete inactive dropdown values"},
+        ]
+    },
+    {
+        "module": "wastage",
+        "name": "Wastage",
+        "permissions": [
+            {"code": "wastage.view", "name": "View Wastage", "description": "View sizing and warping waste material breakdown by set"},
+        ]
+    },
+    {
+        "module": "calculator",
+        "name": "Calculator",
+        "permissions": [
+            {"code": "calculator.view", "name": "Access Calculator", "description": "Access Monthly Expense, Bana (Weft), Tana (Warp), and General calculators"},
         ]
     },
     {

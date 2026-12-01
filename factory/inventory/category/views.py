@@ -45,11 +45,11 @@ class InventoryCategoryViewSet(ModelViewSet):
     ordering = ["name"]
 
     permission_map = {
-        "GET": ["inv.view", "inventory.view"],
-        "POST": ["inv.add", "inventory.add"],
-        "PUT": ["inv.edit", "inventory.change"],
-        "PATCH": ["inv.edit", "inventory.change"],
-        "DELETE": ["inv.delete", "inventory.delete"],
+        "GET": ["dropdown_values.view", "inv.view", "inventory.view"],
+        "POST": ["dropdown_values.add", "inv.add", "inventory.add"],
+        "PUT": ["dropdown_values.edit", "inv.edit", "inventory.change"],
+        "PATCH": ["dropdown_values.edit", "inv.edit", "inventory.change"],
+        "DELETE": ["dropdown_values.delete", "inv.delete", "inventory.delete"],
     }
 
     def create(self, request, *args, **kwargs):

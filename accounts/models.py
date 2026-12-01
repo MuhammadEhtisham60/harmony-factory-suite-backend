@@ -141,10 +141,52 @@ class User(AbstractUser):
             return self.role.permissions or []
         return []
 
+    @staticmethod
+    def _expand_perm_aliases(perm_code):
+        """
+        Expand a permission code to include legacy/synonym equivalents:
+        - *.change <-> *.edit
+        - inventory.* <-> inv.*
+        """
+        if not perm_code or not isinstance(perm_code, str):
+            return set()
+        candidates = {perm_code}
+        if perm_code.endswith('.change'):
+            candidates.add(perm_code[:-7] + '.edit')
+        elif perm_code.endswith('.edit'):
+            candidates.add(perm_code[:-5] + '.change')
+
+        expanded = set(candidates)
+        for code in candidates:
+            if code.startswith('inventory.'):
+                expanded.add('inv.' + code[len('inventory.'):])
+            elif code.startswith('inv.'):
+                expanded.add('inventory.' + code[len('inv.'):])
+        return expanded
+
     def has_perm_code(self, perm_code):
         """
-        Check if user has a specific permission code.
+        Check if user has a specific permission code (or any code in a list/tuple/set).
+        Supports canonical synonym matching (*.change <-> *.edit, inventory.* <-> inv.*).
         """
         if self.is_superuser:
             return True
-        return perm_code in self.get_permissions()
+        if self.status != 'Active' or not self.is_active:
+            return False
+        user_perms = set(self.get_permissions())
+        if not user_perms:
+            return False
+
+        if isinstance(perm_code, (list, tuple, set)):
+            return any(self.has_perm_code(p) for p in perm_code)
+
+        # Expand both required code and user's granted codes for alias compatibility
+        required_aliases = self._expand_perm_aliases(perm_code)
+        if user_perms.intersection(required_aliases):
+            return True
+
+        # Also check if any granted perm expands to match
+        for granted in user_perms:
+            if self._expand_perm_aliases(granted).intersection(required_aliases):
+                return True
+        return False

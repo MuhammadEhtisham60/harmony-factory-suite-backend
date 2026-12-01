@@ -105,8 +105,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return None
 
     def get_permissions(self, obj):
-        user_perms = obj.get_permissions()
-        return {code: code in user_perms for code in ALL_PERMISSION_CODES}
+        return {code: obj.has_perm_code(code) for code in ALL_PERMISSION_CODES}
 
 
 class UserListSerializer(UserProfileSerializer):

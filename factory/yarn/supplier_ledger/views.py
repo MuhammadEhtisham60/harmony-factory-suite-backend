@@ -22,6 +22,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ViewSet
 
 from accounts.pagination import StandardResultsSetPagination
+from accounts.permissions import HasERPModulePermission
 from factory.purchase.supplier.models import Supplier
 from .models import YarnSupplierPayment
 from .ledger import (
@@ -45,7 +46,14 @@ from .serializers import (
 
 
 class YarnSupplierLedgerViewSet(ViewSet):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasERPModulePermission]
+    permission_map = {
+        "GET": ["suppliers.view", "yarn_intake.view", "po.view"],
+        "POST": ["suppliers.edit", "po.approve", "bank.transaction"],
+        "PUT": ["suppliers.edit", "po.edit"],
+        "PATCH": ["suppliers.edit", "po.edit"],
+        "DELETE": ["suppliers.delete", "po.delete"],
+    }
 
     @staticmethod
     def _parse_date(params, key):

@@ -578,7 +578,7 @@ class RoleListCreateView(APIView):
     def get_permissions(self):
         if self.request.method == 'POST':
             return [IsAuthenticated(), require_permission('roles.manage')()]
-        return [IsAuthenticated()]
+        return [IsAuthenticated(), require_permission(['users.view', 'roles.manage'])()]
 
     def get(self, request):
         roles = Role.objects.all().order_by('name')
@@ -625,7 +625,7 @@ class RoleDetailView(APIView):
     def get_permissions(self):
         if self.request.method in ['PUT', 'PATCH', 'DELETE']:
             return [IsAuthenticated(), require_permission('roles.manage')()]
-        return [IsAuthenticated()]
+        return [IsAuthenticated(), require_permission(['users.view', 'roles.manage'])()]
 
     def _get_role(self, pk):
         pk_str = str(pk).strip()

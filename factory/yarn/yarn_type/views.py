@@ -45,11 +45,11 @@ class YarnTypeViewSet(ModelViewSet):
     ordering = ["-created_at"]
 
     permission_map = {
-        "GET": "yarn_intake.view",
-        "POST": "yarn_intake.add",
-        "PUT": "yarn_intake.edit",
-        "PATCH": "yarn_intake.edit",
-        "DELETE": "yarn_intake.delete",
+        "GET": ["dropdown_values.view", "yarn_intake.view", "yarn.view", "mfg.view"],
+        "POST": ["dropdown_values.add", "yarn_intake.add"],
+        "PUT": ["dropdown_values.edit", "yarn_intake.edit"],
+        "PATCH": ["dropdown_values.edit", "yarn_intake.edit"],
+        "DELETE": ["dropdown_values.delete", "yarn_intake.delete"],
     }
 
     def create(self, request, *args, **kwargs):
