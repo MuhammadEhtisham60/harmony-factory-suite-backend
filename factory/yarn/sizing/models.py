@@ -115,8 +115,10 @@ class SizingOutcome(models.Model):
     )
 
     # ── Waste Material ────────────────────────────────────────────────────
-    gule_bags = models.PositiveIntegerField(
-        default=0,
+    gule_bags = models.DecimalField(
+        max_digits=15,
+        decimal_places=4,
+        default=Decimal("0.0000"),
         blank=True,
         help_text="Number of gule bags"
     )
@@ -127,18 +129,24 @@ class SizingOutcome(models.Model):
         blank=True,
         help_text="Weight of gule bags (kg)"
     )
-    empty_bags = models.PositiveIntegerField(
-        default=0,
+    empty_bags = models.DecimalField(
+        max_digits=15,
+        decimal_places=4,
+        default=Decimal("0.0000"),
         blank=True,
         help_text="Number of empty bags"
     )
-    paper_bags = models.PositiveIntegerField(
-        default=0,
+    paper_bags = models.DecimalField(
+        max_digits=15,
+        decimal_places=4,
+        default=Decimal("0.0000"),
         blank=True,
         help_text="Number of paper bags"
     )
-    waste_bags = models.PositiveIntegerField(
-        default=0,
+    waste_bags = models.DecimalField(
+        max_digits=15,
+        decimal_places=4,
+        default=Decimal("0.0000"),
         blank=True,
         help_text="Number of waste bags"
     )
