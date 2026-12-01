@@ -95,7 +95,8 @@ if DATABASE_URL:
         DATABASES = {
             "default": dj_database_url.config(
                 default=DATABASE_URL,
-                conn_max_age=600,
+                conn_max_age=60,
+                conn_health_checks=True,
                 ssl_require=True,
             )
         }
@@ -111,7 +112,8 @@ if DATABASE_URL:
                 "HOST": _u.hostname or "localhost",
                 "PORT": str(_u.port or 5432),
                 "OPTIONS": {"sslmode": "require"},
-                "CONN_MAX_AGE": 600,
+                "CONN_MAX_AGE": 60,
+                "CONN_HEALTH_CHECKS": True,
             }
         }
 
@@ -124,8 +126,22 @@ if "default" not in locals().get("DATABASES", {}):
             'PASSWORD': os.getenv('DB_PASSWORD', '1234'),
             'HOST': os.getenv('DB_HOST', 'localhost'),
             'PORT': os.getenv('DB_PORT', '5432'),
+            'CONN_MAX_AGE': 60,
+            'CONN_HEALTH_CHECKS': True,
         }
     }
+
+# Enable TCP keepalives and health checks to prevent remote/idle PostgreSQL disconnects
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
+DATABASES["default"].setdefault("OPTIONS", {})
+if "postgresql" in DATABASES["default"].get("ENGINE", ""):
+    DATABASES["default"]["OPTIONS"].update({
+        "connect_timeout": 10,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    })
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
