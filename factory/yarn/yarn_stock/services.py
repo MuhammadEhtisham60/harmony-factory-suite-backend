@@ -123,20 +123,27 @@ def calculate_stock_aggregates(stock):
     from factory.yarn.sizing.models import SizingOutcome
     from django.db.models import Q
 
-    sizing_return_agg = SizingOutcome.objects.filter(
+    sizing_return_qs = SizingOutcome.objects.filter(
         Q(yarn_outcome__stock=stock) | Q(yarn_outcome__items__yarn_intake__stock=stock)
-    ).distinct().aggregate(
-        total_return_bags=Sum("return_bags"),
-        total_return_cones=Sum("return_cones"),
-    )
-    total_return_bags = sizing_return_agg["total_return_bags"] or Decimal("0.000000")
-    total_return_cones = sizing_return_agg["total_return_cones"] or Decimal("0.000000")
+    ).distinct()
+    total_return_bags = Decimal("0.000000")
+    total_return_cones = Decimal("0.000000")
+    measured_cones_weight_kg = Decimal("0.000000")
+    unmeasured_return_cones = Decimal("0.000000")
+    for so in sizing_return_qs:
+        total_return_bags += Decimal(str(so.return_bags or 0))
+        cones_val = Decimal(str(so.return_cones or 0))
+        total_return_cones += cones_val
+        if (so.return_cones_weight_with_yarn or Decimal("0")) > Decimal("0") or (so.returned_cones_yarn_weight_kg or Decimal("0")) > Decimal("0"):
+            measured_cones_weight_kg += Decimal(str(so.returned_cones_yarn_weight_kg or 0))
+        else:
+            unmeasured_return_cones += cones_val
 
     avg_weight_per_bag = (total_intake_weight_kg / Decimal(str(total_intake_bags))) if total_intake_bags > 0 else Decimal("0.000000")
     avg_cones_per_bag = (Decimal(str(total_intake_cones)) / Decimal(str(total_intake_bags))) if total_intake_bags > 0 else Decimal("0.000000")
     avg_weight_per_cone = (avg_weight_per_bag / avg_cones_per_bag) if avg_cones_per_bag > 0 else Decimal("0.000000")
 
-    return_weight_kg = (total_return_bags * avg_weight_per_bag) + (total_return_cones * avg_weight_per_cone)
+    return_weight_kg = (total_return_bags * avg_weight_per_bag) + measured_cones_weight_kg + (unmeasured_return_cones * avg_weight_per_cone)
     return_weight_lb = return_weight_kg * LB_PER_KG
 
     available_boxes = max(0, total_intake_bags - total_outcome_bags + int(total_return_bags))

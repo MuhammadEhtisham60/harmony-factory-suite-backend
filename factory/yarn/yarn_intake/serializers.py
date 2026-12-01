@@ -607,26 +607,9 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
         elif hasattr(obj, "sizing_outcomes"):
             so = obj.sizing_outcomes.order_by("-id").first()
         if so:
-            rate_per_lb = Decimal("0.000000")
-            first_item = None
-            if hasattr(obj, "_prefetched_objects_cache") and "items" in obj._prefetched_objects_cache:
-                it_list = obj._prefetched_objects_cache["items"]
-                if it_list:
-                    first_item = it_list[0]
-            elif hasattr(obj, "items"):
-                first_item = obj.items.first()
-            if first_item and first_item.yarn_intake and first_item.yarn_intake.rate_per_lb:
-                rate_per_lb = Decimal(str(first_item.yarn_intake.rate_per_lb))
-            elif obj.stock and obj.stock.price_per_lb:
-                rate_per_lb = Decimal(str(obj.stock.price_per_lb))
-            ret_bags = Decimal(str(so.return_bags or 0))
-            ret_cones = Decimal(str(so.return_cones or 0))
-            wpb = Decimal(str(obj.outcome_weight_per_bag_kg or 0))
-            cpb = Decimal(str(obj.outcome_cones_per_bag or 0))
-            wpc = (wpb / cpb) if cpb > 0 else Decimal("0.000000")
-            ret_kg = (ret_bags * wpb) + (ret_cones * wpc)
-            ret_lb = ret_kg * LB_PER_KG
-            ret_price = (ret_lb * rate_per_lb).quantize(Decimal("0.000001"))
+            from factory.yarn.sizing.services import calculate_sizing_outcome_return_metrics
+            metrics = calculate_sizing_outcome_return_metrics(so, obj)
+            ret_price = metrics["merged_return_price"]
             res = {
                 "id": so.id,
                 "setNo": so.set_no,
@@ -638,6 +621,13 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                 "return_bags": str(so.return_bags) if so.return_bags is not None else "0.000000",
                 "returnCones": str(so.return_cones) if so.return_cones is not None else "0.000000",
                 "return_cones": str(so.return_cones) if so.return_cones is not None else "0.000000",
+                "oneEmptyConeWeight": str(so.one_empty_cone_weight) if so.one_empty_cone_weight is not None else "0.000000",
+                "returnConesWeightWithYarn": str(so.return_cones_weight_with_yarn) if so.return_cones_weight_with_yarn is not None else "0.000000",
+                "returnConesWeightWithoutYarn": str(metrics["return_cones_weight_without_yarn"]),
+                "returnedConesYarnWeightKg": str(metrics["cones_weight_kg"]),
+                "returnedConesYarnWeightLb": str(metrics["cones_weight_lb"]),
+                "bagsReturnPrice": str(metrics["bags_return_price"]),
+                "conesReturnPrice": str(metrics["cones_return_price"]),
                 "returnPrice": str(ret_price),
                 "return_price": str(ret_price),
                 "outcomeDate": so.outcome_date,

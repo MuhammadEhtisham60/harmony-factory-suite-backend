@@ -513,6 +513,91 @@ def sync_yarn_outcome_status(yarn_outcome):
     return new_status
 
 
+def calculate_sizing_outcome_return_metrics(sizing_outcome, yarn_outcome=None):
+    """
+    Compute bags, cones, and merged return price for a SizingOutcome:
+      - Bags Return Price  = (return_bags * outcome_weight_per_bag_kg * 2.20462262) * rate_per_lb
+      - Cones Return Price = returned_cones_yarn_weight_lb * rate_per_lb
+      - Merged Return Price = Bags Return Price + Cones Return Price
+    """
+    from factory.yarn.yarn_intake.serializers import resolve_yarn_outcome_rate_per_lb
+    from factory.yarn.yarn_stock.models import LB_PER_KG
+
+    yo = yarn_outcome or getattr(sizing_outcome, "yarn_outcome", None)
+    rate_per_lb = resolve_yarn_outcome_rate_per_lb(yo) if yo else Decimal("0.000000")
+
+    ret_bags = Decimal(str(getattr(sizing_outcome, "return_bags", 0) or 0))
+    ret_cones = Decimal(str(getattr(sizing_outcome, "return_cones", 0) or 0))
+    wpb = Decimal(str(getattr(yo, "outcome_weight_per_bag_kg", 0) or 0)) if yo else Decimal("0")
+    cpb = Decimal(str(getattr(yo, "outcome_cones_per_bag", 0) or 0)) if yo else Decimal("0")
+    wpc = (wpb / cpb) if cpb > 0 else Decimal("0.000000")
+
+    bags_weight_kg = (ret_bags * wpb).quantize(Decimal("0.000001"))
+    bags_weight_lb = (bags_weight_kg * LB_PER_KG).quantize(Decimal("0.000001"))
+    bags_return_price = (bags_weight_lb * rate_per_lb).quantize(Decimal("0.000001"))
+
+    one_empty = Decimal(str(getattr(sizing_outcome, "one_empty_cone_weight", 0) or 0))
+    with_yarn = Decimal(str(getattr(sizing_outcome, "return_cones_weight_with_yarn", 0) or 0))
+    stored_cones_kg = Decimal(str(getattr(sizing_outcome, "returned_cones_yarn_weight_kg", 0) or 0))
+    stored_cones_lb = Decimal(str(getattr(sizing_outcome, "returned_cones_yarn_weight_lb", 0) or 0))
+
+    if with_yarn > Decimal("0") or one_empty > Decimal("0"):
+        without_yarn = (one_empty * ret_cones).quantize(Decimal("0.000001"))
+        cones_weight_kg = max(Decimal("0.000000"), (with_yarn - without_yarn).quantize(Decimal("0.000001")))
+        cones_weight_lb = (cones_weight_kg * LB_PER_KG).quantize(Decimal("0.000001"))
+        has_measured_cones = True
+    elif stored_cones_lb > Decimal("0") or stored_cones_kg > Decimal("0"):
+        without_yarn = Decimal(str(getattr(sizing_outcome, "return_cones_weight_without_yarn", 0) or 0))
+        cones_weight_kg = stored_cones_kg
+        cones_weight_lb = (
+            stored_cones_lb if stored_cones_lb > Decimal("0") else (cones_weight_kg * LB_PER_KG).quantize(Decimal("0.000001"))
+        )
+        has_measured_cones = True
+    else:
+        without_yarn = Decimal("0.000000")
+        cones_weight_kg = (ret_cones * wpc).quantize(Decimal("0.000001"))
+        cones_weight_lb = (cones_weight_kg * LB_PER_KG).quantize(Decimal("0.000001"))
+        has_measured_cones = False
+
+    cones_return_price = (cones_weight_lb * rate_per_lb).quantize(Decimal("0.000001"))
+    merged_return_price = (bags_return_price + cones_return_price).quantize(Decimal("0.000001"))
+
+    return {
+        "rate_per_lb": rate_per_lb,
+        "bags_weight_kg": bags_weight_kg,
+        "bags_weight_lb": bags_weight_lb,
+        "bags_return_price": bags_return_price,
+        "return_cones_weight_without_yarn": without_yarn,
+        "cones_weight_kg": cones_weight_kg,
+        "cones_weight_lb": cones_weight_lb,
+        "cones_return_price": cones_return_price,
+        "merged_return_price": merged_return_price,
+        "has_measured_cones": has_measured_cones,
+    }
+
+
+def apply_sizing_outcome_return_metrics(sizing_outcome, save=False):
+    """Populate computed returned-cones weights and merged return_price on SizingOutcome."""
+    metrics = calculate_sizing_outcome_return_metrics(sizing_outcome)
+    sizing_outcome.return_cones_weight_without_yarn = metrics["return_cones_weight_without_yarn"]
+    if metrics["has_measured_cones"]:
+        sizing_outcome.returned_cones_yarn_weight_kg = metrics["cones_weight_kg"]
+        sizing_outcome.returned_cones_yarn_weight_lb = metrics["cones_weight_lb"]
+    else:
+        sizing_outcome.returned_cones_yarn_weight_kg = Decimal("0.000000")
+        sizing_outcome.returned_cones_yarn_weight_lb = Decimal("0.000000")
+    sizing_outcome.return_price = metrics["merged_return_price"]
+    if save and getattr(sizing_outcome, "pk", None):
+        sizing_outcome.save(update_fields=[
+            "return_cones_weight_without_yarn",
+            "returned_cones_yarn_weight_kg",
+            "returned_cones_yarn_weight_lb",
+            "return_price",
+            "updated_at",
+        ])
+    return metrics
+
+
 def sync_sizing_outcome_to_intake(outcome_or_yarn_outcome):
     """
     Recalculates the parent YarnIntake (and shared YarnStock)
@@ -723,6 +808,7 @@ def create_sizing_outcome(yarn_outcome=None, outcome_date=None, remarks="", beam
             updated_by=user,
             **extra_fields,
         )
+        apply_sizing_outcome_return_metrics(outcome, save=True)
 
         if yarn_outcome:
             sync_yarn_outcome_status(yarn_outcome)

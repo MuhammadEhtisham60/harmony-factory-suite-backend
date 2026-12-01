@@ -848,6 +848,16 @@ class SizingOutcomeSerializer(serializers.ModelSerializer):
     return_bags = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
     returnCones = serializers.DecimalField(source="return_cones", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
     return_cones = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    oneEmptyConeWeight = serializers.DecimalField(source="one_empty_cone_weight", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    one_empty_cone_weight = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    returnConesWeightWithYarn = serializers.DecimalField(source="return_cones_weight_with_yarn", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    return_cones_weight_with_yarn = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    returnConesWeightWithoutYarn = serializers.DecimalField(source="return_cones_weight_without_yarn", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    return_cones_weight_without_yarn = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    returnedConesYarnWeightKg = serializers.DecimalField(source="returned_cones_yarn_weight_kg", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    returned_cones_yarn_weight_kg = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    returnedConesYarnWeightLb = serializers.DecimalField(source="returned_cones_yarn_weight_lb", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
+    returned_cones_yarn_weight_lb = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
     lagatBags = serializers.DecimalField(source="lagat_bags", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
     lagatCones = serializers.DecimalField(source="lagat_cones", max_digits=15, decimal_places=6, required=False, default=Decimal("0.000000"))
     brand = serializers.CharField(required=False, allow_blank=True, default="")
@@ -875,6 +885,10 @@ class SizingOutcomeSerializer(serializers.ModelSerializer):
     isPartiallyReceived = serializers.SerializerMethodField()
     returnPrice = serializers.SerializerMethodField()
     return_price = serializers.SerializerMethodField()
+    bagsReturnPrice = serializers.SerializerMethodField()
+    bags_return_price = serializers.SerializerMethodField()
+    conesReturnPrice = serializers.SerializerMethodField()
+    cones_return_price = serializers.SerializerMethodField()
 
     def get_status(self, obj):
         if obj.yarn_outcome:
@@ -887,41 +901,31 @@ class SizingOutcomeSerializer(serializers.ModelSerializer):
     def get_isPartiallyReceived(self, obj):
         return self.get_status(obj) == "Partially Received"
 
+    def _get_return_metrics(self, obj):
+        if hasattr(obj, "_cached_return_metrics"):
+            return obj._cached_return_metrics
+        from .services import calculate_sizing_outcome_return_metrics
+        metrics = calculate_sizing_outcome_return_metrics(obj)
+        obj._cached_return_metrics = metrics
+        return metrics
+
     def get_returnPrice(self, obj):
-        if hasattr(obj, "_cached_return_price"):
-            return obj._cached_return_price
-        yo = obj.yarn_outcome
-        if not yo:
-            obj._cached_return_price = "0.000000"
-            return "0.000000"
-        ret_bags = Decimal(str(obj.return_bags or 0))
-        ret_cones = Decimal(str(obj.return_cones or 0))
-        if ret_bags == 0 and ret_cones == 0:
-            obj._cached_return_price = "0.000000"
-            return "0.000000"
-        rate_per_lb = Decimal("0.000000")
-        first_item = None
-        if hasattr(yo, "_prefetched_objects_cache") and "items" in yo._prefetched_objects_cache:
-            items_list = yo._prefetched_objects_cache["items"]
-            if items_list:
-                first_item = items_list[0]
-        elif hasattr(yo, "items"):
-            first_item = yo.items.first()
-        if first_item and first_item.yarn_intake and first_item.yarn_intake.rate_per_lb:
-            rate_per_lb = Decimal(str(first_item.yarn_intake.rate_per_lb))
-        elif yo.stock and yo.stock.price_per_lb:
-            rate_per_lb = Decimal(str(yo.stock.price_per_lb))
-        wpb = Decimal(str(yo.outcome_weight_per_bag_kg or 0))
-        cpb = Decimal(str(yo.outcome_cones_per_bag or 0))
-        wpc = (wpb / cpb) if cpb > 0 else Decimal("0.000000")
-        ret_kg = (ret_bags * wpb) + (ret_cones * wpc)
-        ret_lb = ret_kg * LB_PER_KG
-        res = str((ret_lb * rate_per_lb).quantize(Decimal("0.000001")))
-        obj._cached_return_price = res
-        return res
+        return str(self._get_return_metrics(obj)["merged_return_price"])
 
     def get_return_price(self, obj):
         return self.get_returnPrice(obj)
+
+    def get_bagsReturnPrice(self, obj):
+        return str(self._get_return_metrics(obj)["bags_return_price"])
+
+    def get_bags_return_price(self, obj):
+        return self.get_bagsReturnPrice(obj)
+
+    def get_conesReturnPrice(self, obj):
+        return str(self._get_return_metrics(obj)["cones_return_price"])
+
+    def get_cones_return_price(self, obj):
+        return self.get_conesReturnPrice(obj)
 
     def get_ratePerLb(self, obj):
         from factory.yarn.yarn_intake.serializers import resolve_yarn_outcome_rate_per_lb
@@ -1082,8 +1086,22 @@ class SizingOutcomeSerializer(serializers.ModelSerializer):
             "return_bags",
             "returnCones",
             "return_cones",
+            "oneEmptyConeWeight",
+            "one_empty_cone_weight",
+            "returnConesWeightWithYarn",
+            "return_cones_weight_with_yarn",
+            "returnConesWeightWithoutYarn",
+            "return_cones_weight_without_yarn",
+            "returnedConesYarnWeightKg",
+            "returned_cones_yarn_weight_kg",
+            "returnedConesYarnWeightLb",
+            "returned_cones_yarn_weight_lb",
             "returnPrice",
             "return_price",
+            "bagsReturnPrice",
+            "bags_return_price",
+            "conesReturnPrice",
+            "cones_return_price",
             "lagatBags",
             "lagatCones",
             "brand",
@@ -1231,6 +1249,11 @@ class SizingOutcomeSerializer(serializers.ModelSerializer):
             "merged_from_set_nos": "mergedFromSetNos",
             "return_bags": "returnBags",
             "return_cones": "returnCones",
+            "one_empty_cone_weight": "oneEmptyConeWeight",
+            "return_cones_weight_with_yarn": "returnConesWeightWithYarn",
+            "return_cones_weight_without_yarn": "returnConesWeightWithoutYarn",
+            "returned_cones_yarn_weight_kg": "returnedConesYarnWeightKg",
+            "returned_cones_yarn_weight_lb": "returnedConesYarnWeightLb",
             "lagat_bags": "lagatBags",
             "lagat_cones": "lagatCones",
             "set_length_meter": "setLengthMeter",
@@ -1494,13 +1517,14 @@ class SizingOutcomeSerializer(serializers.ModelSerializer):
         if request and request.user and request.user.is_authenticated:
             validated_data["updated_by"] = request.user
         updated = super().update(instance, validated_data)
+        from .services import apply_sizing_outcome_return_metrics, sync_yarn_outcome_status, sync_sizing_outcome_to_intake
+        apply_sizing_outcome_return_metrics(updated, save=True)
         if updated.yarn_outcome:
             if "b_grade_cones" in validated_data:
                 bg_val = validated_data.get("b_grade_cones")
                 if bg_val is not None and getattr(updated.yarn_outcome, "b_grade_cones", None) != bg_val:
                     updated.yarn_outcome.b_grade_cones = bg_val
                     updated.yarn_outcome.save(update_fields=["b_grade_cones", "updated_at"])
-            from .services import sync_yarn_outcome_status, sync_sizing_outcome_to_intake
             sync_yarn_outcome_status(updated.yarn_outcome)
             sync_sizing_outcome_to_intake(updated)
         return updated

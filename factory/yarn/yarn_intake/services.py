@@ -62,10 +62,12 @@ def recalculate_yarn_intake_stock(intake):
 
     total_return_bags = Decimal("0.000000")
     total_return_cones = Decimal("0.000000")
+    measured_cones_weight_kg = Decimal("0.000000")
+    unmeasured_return_cones = Decimal("0.000000")
 
     for so in sizing_outcomes:
         yo = so.yarn_outcome
-        if not yo or not (so.return_bags or so.return_cones):
+        if not yo or not (so.return_bags or so.return_cones or so.returned_cones_yarn_weight_kg):
             continue
         # Calculate ratio of this intake in the yarn outcome
         item_bags = yo.items.filter(yarn_intake=intake).aggregate(s=Sum("bags"))["s"] or 0
@@ -76,7 +78,12 @@ def recalculate_yarn_intake_stock(intake):
             ratio = Decimal("1.000000")
 
         total_return_bags += (so.return_bags or Decimal("0")) * ratio
-        total_return_cones += (so.return_cones or Decimal("0")) * ratio
+        cones_ratio = (so.return_cones or Decimal("0")) * ratio
+        total_return_cones += cones_ratio
+        if (so.return_cones_weight_with_yarn or Decimal("0")) > Decimal("0") or (so.returned_cones_yarn_weight_kg or Decimal("0")) > Decimal("0"):
+            measured_cones_weight_kg += (so.returned_cones_yarn_weight_kg or Decimal("0")) * ratio
+        else:
+            unmeasured_return_cones += cones_ratio
 
     intake.outcome_bags = total_outcome_bags
     intake.outcome_weight_kg = total_outcome_weight_kg
@@ -88,7 +95,7 @@ def recalculate_yarn_intake_stock(intake):
     cones_per_bag = Decimal(str(intake.cones_per_bag or 0))
     weight_per_cone = (weight_per_bag / cones_per_bag) if cones_per_bag > 0 else Decimal("0.000000")
 
-    return_weight_kg = (total_return_bags * weight_per_bag) + (total_return_cones * weight_per_cone)
+    return_weight_kg = (total_return_bags * weight_per_bag) + measured_cones_weight_kg + (unmeasured_return_cones * weight_per_cone)
     return_weight_lb = return_weight_kg * LB_PER_KG
 
     rate_per_lb = Decimal(str(intake.rate_per_lb or 0))

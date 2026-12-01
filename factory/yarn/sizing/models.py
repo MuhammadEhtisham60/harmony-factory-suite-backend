@@ -257,6 +257,54 @@ class SizingOutcome(models.Model):
         help_text="Cones returned from sizing back to yarn intake/stock"
     )
 
+    one_empty_cone_weight = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        blank=True,
+        help_text="Tare weight of one empty cone (kg)"
+    )
+
+    return_cones_weight_with_yarn = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        blank=True,
+        help_text="Gross weight of returned cones with yarn (kg)"
+    )
+
+    return_cones_weight_without_yarn = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        blank=True,
+        help_text="Tare weight of returned cones without yarn (kg)"
+    )
+
+    returned_cones_yarn_weight_kg = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        blank=True,
+        help_text="Net yarn weight on returned cones (kg)"
+    )
+
+    returned_cones_yarn_weight_lb = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        blank=True,
+        help_text="Net yarn weight on returned cones (lb)"
+    )
+
+    return_price = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        blank=True,
+        help_text="Merged return price of returned bags and cones (Rs)"
+    )
+
     lagat_bags = models.DecimalField(
         max_digits=15,
         decimal_places=6,
