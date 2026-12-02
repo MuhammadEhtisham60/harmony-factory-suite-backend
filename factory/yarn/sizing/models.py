@@ -524,7 +524,35 @@ class SizingOutcome(models.Model):
             s_name = self.yarn_outcome.sizing.sizing_name
         return f"Sizing Outcome #{self.id}{set_str}{bill_str} ({s_name or 'N/A'})"
 
+    @classmethod
+    def generate_next_set_no(cls):
+        """
+        Auto-generates sequential set identifiers like SET-001, SET-002, ...
+        Finds the highest existing numeric suffix matching SET-<number>
+        and returns the next 3-digit zero-padded set number.
+        """
+        import re
+        existing = cls.objects.filter(set_no__istartswith="SET-").values_list("set_no", flat=True)
+        max_num = 0
+        for val in existing:
+            match = re.match(r"^SET-(\d+)$", str(val).strip(), re.IGNORECASE)
+            if match:
+                try:
+                    num = int(match.group(1))
+                    if num > max_num:
+                        max_num = num
+                except ValueError:
+                    pass
+        next_num = max_num + 1
+        candidate = f"SET-{next_num:03d}"
+        while cls.objects.filter(set_no__iexact=candidate).exists():
+            next_num += 1
+            candidate = f"SET-{next_num:03d}"
+        return candidate
+
     def save(self, *args, **kwargs):
+        if not self.set_no or not str(self.set_no).strip():
+            self.set_no = self.generate_next_set_no()
         if self.yarn_outcome_id:
             yo = getattr(self, "yarn_outcome", None)
             if yo:

@@ -393,6 +393,17 @@ class SizingOutcomeViewSet(ModelViewSet):
         "DELETE": "sizing.delete",
     }
 
+    @action(detail=False, methods=["get"], url_path="next-set-no")
+    def next_set_no(self, request):
+        next_no = SizingOutcome.generate_next_set_no()
+        return Response({
+            "success": True,
+            "data": {
+                "setNo": next_no,
+                "set_no": next_no,
+            },
+        })
+
     def create(self, request, *args, **kwargs):
         # If user is assigning beams during creation, check beams.assign or sizing.add
         raw_beams = request.data.get("beam_ids") or request.data.get("beamIds")
