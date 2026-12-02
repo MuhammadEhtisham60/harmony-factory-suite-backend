@@ -538,6 +538,126 @@ class ClothStockSerializer(serializers.ModelSerializer):
         return self.get_cloth_name(obj)
 
 
+def _build_set_production_summary(loading, cache):
+    """Build complete-set production and Tana comparison metrics for a BeamLoading's sizing set."""
+    so = getattr(loading, "sizing_outcome", None)
+    if not so:
+        return None
+    if so.id in cache:
+        return cache[so.id]
+
+    import re
+    from django.db.models import Sum
+
+    loadings_list = list(BeamLoading.objects.filter(sizing_outcome=so).select_related("cloth_name"))
+    active_count = sum(
+        1 for bl in loadings_list if bl.status in (BeamLoading.StatusChoices.LOADED, BeamLoading.StatusChoices.IN_PRODUCTION)
+    )
+    empty_count = sum(
+        1 for bl in loadings_list if bl.status in (BeamLoading.StatusChoices.COMPLETED, BeamLoading.StatusChoices.EMPTY)
+    )
+    total_set_beams = max(int(so.total_beams or 0), len(loadings_list))
+    all_beams_empty = bool(total_set_beams > 0 and active_count == 0 and empty_count >= total_set_beams)
+
+    # Tana Calculator parameters
+    reed_tar = Decimal(str(so.total_tarr or 0))
+    if reed_tar <= Decimal("0"):
+        reed_tar = Decimal(str(getattr(loading, "reed_count", 0) or 0))
+
+    raw_count = str(so.count or getattr(loading, "warp_count", "") or "")
+    count_match = re.search(r"(\d+(?:\.\d+)?)", raw_count)
+    warp_count = Decimal(count_match.group(1)) if count_match else Decimal("0")
+
+    yo = getattr(so, "yarn_outcome", None)
+    wpb_kg = Decimal(str(getattr(yo, "outcome_weight_per_bag_kg", 0) or 0)) if yo else Decimal("0")
+    bag_weight_lb = (wpb_kg * Decimal("2.20462262")).quantize(Decimal("0.0001")) if wpb_kg > Decimal("0") else Decimal("0")
+
+    lagat_bags = Decimal(str(so.lagat_bags or 0))
+    lagat_cones = Decimal(str(so.lagat_cones or 0))
+    packing = Decimal(str(so.bag_packing_cone or 0))
+    consumed_bags = lagat_bags + (lagat_cones / packing if packing > Decimal("0") and lagat_cones > Decimal("0") else Decimal("0"))
+
+    wazan_per_meter_kg = (
+        ((reed_tar / warp_count) * Decimal("0.00062")).quantize(Decimal("0.000001"))
+        if reed_tar > Decimal("0") and warp_count > Decimal("0")
+        else Decimal("0.000000")
+    )
+    wazan_per_meter_lb = (wazan_per_meter_kg * Decimal("2.2046")).quantize(Decimal("0.000001"))
+    gazana_per_bag_meters = (
+        (bag_weight_lb / wazan_per_meter_lb).quantize(Decimal("0.0001"))
+        if bag_weight_lb > Decimal("0") and wazan_per_meter_lb > Decimal("0")
+        else Decimal("0.0000")
+    )
+    if gazana_per_bag_meters > Decimal("0") and consumed_bags > Decimal("0"):
+        tana_expected_meters = (gazana_per_bag_meters * consumed_bags).quantize(Decimal("0.01"))
+    else:
+        tana_expected_meters = Decimal(str(so.set_length_meter or 0)).quantize(Decimal("0.01"))
+
+    so_set_length = Decimal(str(so.set_length_meter or 0))
+    if so_set_length <= Decimal("0"):
+        so_set_length = Decimal(str(so.total_set_lumbai or 0))
+    sizing_set_length_meters = so_set_length.quantize(Decimal("0.01"))
+
+    clean_meters = (
+        CleanClothStock.objects.filter(cloth_patch__beam_loading__sizing_outcome=so).aggregate(s=Sum("total_length"))["s"]
+        or Decimal("0")
+    ).quantize(Decimal("0.01"))
+    defected_meters = (
+        DefectedClothStock.objects.filter(cloth_patch__beam_loading__sizing_outcome=so).aggregate(s=Sum("total_length"))["s"]
+        or Decimal("0")
+    ).quantize(Decimal("0.01"))
+    actual_produced_meters = (clean_meters + defected_meters).quantize(Decimal("0.01"))
+
+    shortage_meters = (sizing_set_length_meters - actual_produced_meters).quantize(Decimal("0.01"))
+    shortage_percentage = (
+        ((shortage_meters / sizing_set_length_meters) * Decimal("100")).quantize(Decimal("0.01"))
+        if sizing_set_length_meters > Decimal("0")
+        else Decimal("0.00")
+    )
+    total_warp_weight_lb = consumed_bags * bag_weight_lb
+    actual_wazan_per_meter_lb = (
+        (total_warp_weight_lb / actual_produced_meters).quantize(Decimal("0.000001"))
+        if actual_produced_meters > Decimal("0") and total_warp_weight_lb > Decimal("0")
+        else Decimal("0.000000")
+    )
+    actual_warp_count = (
+        (
+            (reed_tar * Decimal("0.00062") * Decimal("2.2046") * actual_produced_meters)
+            / total_warp_weight_lb
+        ).quantize(Decimal("0.01"))
+        if reed_tar > Decimal("0") and actual_produced_meters > Decimal("0") and total_warp_weight_lb > Decimal("0")
+        else Decimal("0.00")
+    )
+    variance_meters = (actual_produced_meters - tana_expected_meters).quantize(Decimal("0.01"))
+
+    summary = {
+        "sizingOutcomeId": so.id,
+        "setNo": so.set_no,
+        "totalBeams": total_set_beams,
+        "emptyBeams": empty_count,
+        "activeBeams": active_count,
+        "allBeamsEmpty": all_beams_empty,
+        "reedTar": str(reed_tar),
+        "warpCount": str(warp_count),
+        "bagWeightLb": str(bag_weight_lb),
+        "consumedBags": str(consumed_bags.quantize(Decimal("0.01"))),
+        "wazanPerMeterLb": str(wazan_per_meter_lb),
+        "gazanaPerBagMeters": str(gazana_per_bag_meters),
+        "tanaExpectedMeters": str(tana_expected_meters),
+        "sizingSetLengthMeters": str(sizing_set_length_meters),
+        "actualProducedMeters": str(actual_produced_meters),
+        "cleanMeters": str(clean_meters),
+        "defectedMeters": str(defected_meters),
+        "shortageMeters": str(shortage_meters),
+        "shortagePercentage": str(shortage_percentage),
+        "actualWazanPerMeterLb": str(actual_wazan_per_meter_lb),
+        "actualWarpCount": str(actual_warp_count),
+        "varianceMeters": str(variance_meters),
+    }
+    cache[so.id] = summary
+    return summary
+
+
 class CleanClothStockSerializer(serializers.ModelSerializer):
     """
     Serializer for CleanClothStock individual detail records.
@@ -680,6 +800,10 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
 
+    def _get_set_production_summary(self, loading):
+        cache = self.context.setdefault("_set_prod_summary_cache", {})
+        return _build_set_production_summary(loading, cache)
+
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
         if not loading:
@@ -692,6 +816,7 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
             "productionMeters": str(loading.production_meters or Decimal("0.000000")),
             "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
+            "setProductionSummary": self._get_set_production_summary(loading),
         }
 
     def get_createdBy(self, obj):
@@ -952,6 +1077,10 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
 
+    def _get_set_production_summary(self, loading):
+        cache = self.context.setdefault("_set_prod_summary_cache", {})
+        return _build_set_production_summary(loading, cache)
+
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
         if not loading:
@@ -964,6 +1093,7 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
             "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
             "productionMeters": str(loading.production_meters or Decimal("0.000000")),
             "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
+            "setProductionSummary": self._get_set_production_summary(loading),
         }
 
     def get_createdBy(self, obj):
