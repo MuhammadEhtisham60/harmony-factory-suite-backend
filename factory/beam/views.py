@@ -2,7 +2,9 @@
 Views for the Beam module – full CRUD via ModelViewSet.
 """
 
+from django.db.models import Case, F, IntegerField, When
 from django.db.models.deletion import ProtectedError
+from django.db.models.functions import Cast
 
 from rest_framework import status
 from rest_framework.decorators import action
@@ -102,6 +104,29 @@ class BeamViewSet(ModelViewSet):
         "PATCH": "beams.change",
         "DELETE": "beams.delete",
     }
+
+    def filter_queryset(self, queryset):
+        qs = super().filter_queryset(queryset)
+        ordering_param = (self.request.query_params.get("ordering") or "").strip()
+        if not ordering_param or ordering_param in {"beam_number", "-beam_number"}:
+            qs = qs.annotate(
+                _beam_number_num=Case(
+                    When(
+                        beam_number__regex=r"^\d+$",
+                        then=Cast("beam_number", IntegerField()),
+                    ),
+                    default=None,
+                    output_field=IntegerField(),
+                )
+            )
+            if ordering_param == "-beam_number":
+                return qs.order_by(
+                    F("_beam_number_num").desc(nulls_last=True), "-beam_number"
+                )
+            return qs.order_by(
+                F("_beam_number_num").asc(nulls_last=True), "beam_number"
+            )
+        return qs
 
     # ------------------------------------------------------------------ #
     # Serializer selection
@@ -698,17 +723,26 @@ class BeamLoadingViewSet(ModelViewSet):
             from .services import dismount_beam_loading
             dismount_date = request.data.get("dismount_date") or request.data.get("dismountDate")
             remarks = request.data.get("remarks", "")
-            expected_override = (
-                request.data.get("expected_length")
-                or request.data.get("expectedLength")
-                or request.data.get("expected_length_override")
-            )
+            raw_finished = request.data.get("is_beam_finished")
+            if raw_finished is None:
+                raw_finished = request.data.get("isBeamFinished")
+            if raw_finished is None:
+                is_beam_finished = True
+            elif isinstance(raw_finished, bool):
+                is_beam_finished = raw_finished
+            else:
+                is_beam_finished = str(raw_finished).strip().lower() not in ("false", "0", "no", "unfinished", "not_finished")
+
+            remaining_beam_length = request.data.get("remaining_beam_length")
+            if remaining_beam_length is None:
+                remaining_beam_length = request.data.get("remainingBeamLength")
 
             recon = dismount_beam_loading(
                 beam_loading_or_id=instance,
                 dismount_date=dismount_date,
                 remarks=remarks,
-                expected_length_override=expected_override,
+                is_beam_finished=is_beam_finished,
+                remaining_beam_length=remaining_beam_length,
                 user=request.user,
                 request=request,
             )

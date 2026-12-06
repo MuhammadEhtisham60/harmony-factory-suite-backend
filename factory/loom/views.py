@@ -2,7 +2,9 @@
 Views for the Loom module – full CRUD via ModelViewSet.
 """
 
+from django.db.models import Case, F, IntegerField, When
 from django.db.models.deletion import ProtectedError
+from django.db.models.functions import Cast
 
 from rest_framework import status
 from rest_framework.decorators import action
@@ -88,6 +90,29 @@ class LoomViewSet(ModelViewSet):
         if self.action == "list":
             return LoomListSerializer
         return LoomDetailSerializer
+
+    def filter_queryset(self, queryset):
+        qs = super().filter_queryset(queryset)
+        ordering_param = (self.request.query_params.get("ordering") or "").strip()
+        if not ordering_param or ordering_param in {"loom_code", "-loom_code"}:
+            qs = qs.annotate(
+                _loom_code_num=Case(
+                    When(
+                        loom_code__regex=r"^\d+$",
+                        then=Cast("loom_code", IntegerField()),
+                    ),
+                    default=None,
+                    output_field=IntegerField(),
+                )
+            )
+            if ordering_param == "-loom_code":
+                return qs.order_by(
+                    F("_loom_code_num").desc(nulls_last=True), "-loom_code"
+                )
+            return qs.order_by(
+                F("_loom_code_num").asc(nulls_last=True), "loom_code"
+            )
+        return qs
 
     # ------------------------------------------------------------------ #
     # CRUD overrides – consistent response shape + audit logging

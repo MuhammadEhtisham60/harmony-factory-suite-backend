@@ -582,6 +582,18 @@ class BeamDismountReconciliation(models.Model):
         help_text="Production percentage: (actual_length / expected_length) * 100"
     )
 
+    is_beam_finished = models.BooleanField(
+        default=True,
+        help_text="Whether the warp beam was completely finished/emptied at dismount"
+    )
+
+    remaining_beam_length = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Remaining warp yarn meters on beam when dismounted unfinished (beam set length - cut patch length)"
+    )
+
     dismount_date = models.DateField(
         help_text="Date beam was dismounted and reconciled"
     )

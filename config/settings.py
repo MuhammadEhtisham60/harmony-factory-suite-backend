@@ -90,6 +90,12 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database Configuration
 DATABASE_URL = os.environ.get("DATABASE_URL")
 if DATABASE_URL:
+    from urllib.parse import urlparse, unquote, parse_qs
+    _u = urlparse(DATABASE_URL)
+    _host = (_u.hostname or "localhost").lower()
+    _query_ssl = parse_qs(_u.query).get("sslmode", [None])[0]
+    _is_local_db = _host in {"localhost", "127.0.0.1", "::1"}
+    _ssl_require = (_query_ssl == "require") if _query_ssl else (not _is_local_db)
     try:
         import dj_database_url
         DATABASES = {
@@ -97,12 +103,11 @@ if DATABASE_URL:
                 default=DATABASE_URL,
                 conn_max_age=60,
                 conn_health_checks=True,
-                ssl_require=True,
+                ssl_require=_ssl_require,
             )
         }
     except ImportError:
-        from urllib.parse import urlparse, unquote
-        _u = urlparse(DATABASE_URL)
+        _opts = {"sslmode": _query_ssl} if _query_ssl else ({"sslmode": "require"} if _ssl_require else {})
         DATABASES = {
             "default": {
                 "ENGINE": "django.db.backends.postgresql",
@@ -111,7 +116,7 @@ if DATABASE_URL:
                 "PASSWORD": unquote(_u.password) if _u.password else "",
                 "HOST": _u.hostname or "localhost",
                 "PORT": str(_u.port or 5432),
-                "OPTIONS": {"sslmode": "require"},
+                "OPTIONS": _opts,
                 "CONN_MAX_AGE": 60,
                 "CONN_HEALTH_CHECKS": True,
             }
@@ -121,9 +126,9 @@ if "default" not in locals().get("DATABASES", {}):
     DATABASES = {
         'default': {
             'ENGINE': os.getenv('DB_ENGINE', 'django.db.backends.postgresql'),
-            'NAME': os.getenv('DB_NAME', 'loom_management_store'),
-            'USER': os.getenv('DB_USER', 'postgres'),
-            'PASSWORD': os.getenv('DB_PASSWORD', '1234'),
+            'NAME': os.getenv('DB_NAME', 'looms-db'),
+            'USER': os.getenv('DB_USER', 'admin'),
+            'PASSWORD': os.getenv('DB_PASSWORD', 'admin'),
             'HOST': os.getenv('DB_HOST', 'localhost'),
             'PORT': os.getenv('DB_PORT', '5432'),
             'CONN_MAX_AGE': 60,
@@ -200,7 +205,17 @@ SIMPLE_JWT = {
 }
 
 # CORS settings for frontend integration
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = os.environ.get('CORS_ALLOW_ALL_ORIGINS', 'True').lower() in ('true', '1', 't', 'yes')
+_cors_origins_env = os.environ.get(
+    'CORS_ALLOWED_ORIGINS',
+    'http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173',
+)
+CORS_ALLOWED_ORIGINS = [o.strip() for o in _cors_origins_env.split(',') if o.strip()]
+_csrf_origins_env = os.environ.get(
+    'CSRF_TRUSTED_ORIGINS',
+    'http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173',
+)
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in _csrf_origins_env.split(',') if o.strip()]
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = [
     'accept',

@@ -348,6 +348,10 @@ class BeamDismountReconciliationSerializer(serializers.ModelSerializer):
     difference = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
     productionPercentage = serializers.DecimalField(source="production_percentage", max_digits=10, decimal_places=4, read_only=True)
     production_percentage = serializers.DecimalField(max_digits=10, decimal_places=4, read_only=True)
+    isBeamFinished = serializers.BooleanField(source="is_beam_finished", read_only=True)
+    is_beam_finished = serializers.BooleanField(read_only=True)
+    remainingBeamLength = serializers.DecimalField(source="remaining_beam_length", max_digits=15, decimal_places=6, read_only=True)
+    remaining_beam_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
     dismountDate = serializers.DateField(source="dismount_date", read_only=True)
     dismount_date = serializers.DateField(read_only=True)
     loadingStatus = serializers.SerializerMethodField()
@@ -373,6 +377,10 @@ class BeamDismountReconciliationSerializer(serializers.ModelSerializer):
             "difference",
             "productionPercentage",
             "production_percentage",
+            "isBeamFinished",
+            "is_beam_finished",
+            "remainingBeamLength",
+            "remaining_beam_length",
             "dismountDate",
             "dismount_date",
             "loadingStatus",

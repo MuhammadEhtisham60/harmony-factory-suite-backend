@@ -509,7 +509,8 @@ def dismount_beam_loading(
     beam_loading_or_id,
     dismount_date=None,
     remarks="",
-    expected_length_override=None,
+    is_beam_finished=True,
+    remaining_beam_length=None,
     user=None,
     request=None,
 ):
@@ -562,11 +563,38 @@ def dismount_beam_loading(
             )
             actual_length = Decimal(str(prod_sum)) if prod_sum is not None else Decimal("0.000000")
 
-        # Determine expected length
-        if expected_length_override is not None:
-            expected_length = Decimal(str(expected_length_override))
+        # Determine expected length automatically from beam/sizing formula
+        expected_length = calculate_expected_cloth_length(loading)
+
+        # Resolve sized beam length (set at sizing return) for remaining yarn calculation
+        sized_beam_length = None
+        if loading.sizing_outcome and loading.sizing_outcome.yarn_outcome_id:
+            from factory.yarn.sizing.models import SizingBeamAssignment
+            sba = SizingBeamAssignment.objects.filter(
+                yarn_outcome=loading.sizing_outcome.yarn_outcome,
+                beam=beam,
+            ).order_by("-id").first()
+            if sba and sba.beam_yarn_length:
+                val = sba.get_beam_yarn_length(beam.id)
+                if val is not None:
+                    try:
+                        sized_beam_length = Decimal(str(val))
+                    except Exception:
+                        pass
+        if sized_beam_length is None and beam and beam.length:
+            sized_beam_length = Decimal(str(beam.length))
+        if sized_beam_length is None and loading.sizing_outcome and loading.sizing_outcome.set_length_meter:
+            total_beams = loading.sizing_outcome.total_beams or 1
+            sized_beam_length = Decimal(str(loading.sizing_outcome.set_length_meter)) / Decimal(str(total_beams))
+        if sized_beam_length is None:
+            sized_beam_length = expected_length or Decimal("0.000000")
+
+        if is_beam_finished:
+            final_remaining_beam_length = Decimal("0.000000")
+        elif remaining_beam_length is not None and str(remaining_beam_length).strip() != "":
+            final_remaining_beam_length = max(Decimal("0.000000"), Decimal(str(remaining_beam_length)))
         else:
-            expected_length = calculate_expected_cloth_length(loading)
+            final_remaining_beam_length = max(Decimal("0.000000"), sized_beam_length - actual_length)
 
         # Difference and percentage
         difference = actual_length - expected_length
@@ -586,6 +614,8 @@ def dismount_beam_loading(
                 "actual_length": actual_length,
                 "difference": difference,
                 "production_percentage": production_percentage,
+                "is_beam_finished": bool(is_beam_finished),
+                "remaining_beam_length": final_remaining_beam_length,
                 "dismount_date": d_date,
                 "dismounted_by": user,
                 "remarks": remarks or "",
@@ -607,10 +637,11 @@ def dismount_beam_loading(
             "updated_at",
         ])
 
-        # Release Beam and Loom
+        # Release Beam and Loom (persist remaining length if beam was dismounted unfinished)
         beam.status = Beam.StatusChoices.AVAILABLE
+        beam.length = None if is_beam_finished else final_remaining_beam_length
         beam.updated_by = user
-        beam.save(update_fields=["status", "updated_by", "updated_at"])
+        beam.save(update_fields=["status", "length", "updated_by", "updated_at"])
 
         loom.status = Loom.StatusChoices.AVAILABLE
         loom.updated_by = user
