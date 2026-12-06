@@ -27,6 +27,7 @@ from .services import (
     create_defected_cloth_stock,
     update_defected_cloth_stock,
     validate_patch_allocation,
+    resolve_patch_unit_cost_per_meter,
 )
 
 
@@ -231,6 +232,13 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     updatedBy = serializers.SerializerMethodField()
     setNo = serializers.SerializerMethodField()
     set_no = serializers.SerializerMethodField()
+    availableLength = serializers.SerializerMethodField()
+    available_length = serializers.SerializerMethodField()
+    unitCostPerMeter = serializers.SerializerMethodField()
+    unit_cost_per_meter = serializers.SerializerMethodField()
+    totalCost = serializers.SerializerMethodField()
+    total_cost = serializers.SerializerMethodField()
+    setCostBreakdown = serializers.SerializerMethodField()
 
     class Meta:
         model = ClothPatch
@@ -266,6 +274,13 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "classified_length",
             "unallocatedLength",
             "unallocated_length",
+            "availableLength",
+            "available_length",
+            "unitCostPerMeter",
+            "unit_cost_per_meter",
+            "totalCost",
+            "total_cost",
+            "setCostBreakdown",
             "remarks",
             "createdAt",
             "updatedAt",
@@ -286,6 +301,13 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "classified_length",
             "unallocatedLength",
             "unallocated_length",
+            "availableLength",
+            "available_length",
+            "unitCostPerMeter",
+            "unit_cost_per_meter",
+            "totalCost",
+            "total_cost",
+            "setCostBreakdown",
             "createdAt",
             "updatedAt",
             "created_at",
@@ -336,6 +358,41 @@ class ClothPatchSerializer(serializers.ModelSerializer):
 
     def get_set_no(self, obj):
         return self.get_setNo(obj)
+
+    def _get_available_decimal(self, obj):
+        productive = Decimal(str(obj.productive_length or 0))
+        defected = Decimal(str(obj.defected_allocated_length or 0))
+        return max(Decimal("0.000000"), productive - defected)
+
+    def _get_unit_cost_decimal(self, obj):
+        cache = self.context.setdefault("_patch_unit_cost_cache", {})
+        if obj.id not in cache:
+            cache[obj.id] = resolve_patch_unit_cost_per_meter(obj)
+        return cache[obj.id]
+
+    def get_availableLength(self, obj):
+        return str(self._get_available_decimal(obj).quantize(Decimal("0.000000")))
+
+    def get_available_length(self, obj):
+        return self.get_availableLength(obj)
+
+    def get_unitCostPerMeter(self, obj):
+        return str(self._get_unit_cost_decimal(obj))
+
+    def get_unit_cost_per_meter(self, obj):
+        return self.get_unitCostPerMeter(obj)
+
+    def get_totalCost(self, obj):
+        avail = self._get_available_decimal(obj)
+        unit = self._get_unit_cost_decimal(obj)
+        return str((avail * unit).quantize(Decimal("0.000000")))
+
+    def get_total_cost(self, obj):
+        return self.get_totalCost(obj)
+
+    def get_setCostBreakdown(self, obj):
+        cache = self.context.setdefault("_set_prod_summary_cache", {})
+        return _serialize_loading_cost_breakdown(getattr(obj, "beam_loading", None), cache)
 
     def to_internal_value(self, data):
         data = data.copy() if hasattr(data, "copy") else dict(data)
@@ -598,6 +655,10 @@ def _build_set_production_summary(loading, cache):
         so_set_length = Decimal(str(so.total_set_lumbai or 0))
     sizing_set_length_meters = so_set_length.quantize(Decimal("0.01"))
 
+    patch_meters = (
+        ClothPatch.objects.filter(beam_loading__sizing_outcome=so).aggregate(s=Sum("productive_length"))["s"]
+        or Decimal("0")
+    )
     clean_meters = (
         CleanClothStock.objects.filter(cloth_patch__beam_loading__sizing_outcome=so).aggregate(s=Sum("total_length"))["s"]
         or Decimal("0")
@@ -606,7 +667,7 @@ def _build_set_production_summary(loading, cache):
         DefectedClothStock.objects.filter(cloth_patch__beam_loading__sizing_outcome=so).aggregate(s=Sum("total_length"))["s"]
         or Decimal("0")
     ).quantize(Decimal("0.01"))
-    actual_produced_meters = (clean_meters + defected_meters).quantize(Decimal("0.01"))
+    actual_produced_meters = max(clean_meters + defected_meters, patch_meters).quantize(Decimal("0.01"))
 
     shortage_meters = (sizing_set_length_meters - actual_produced_meters).quantize(Decimal("0.01"))
     shortage_percentage = (
@@ -656,6 +717,22 @@ def _build_set_production_summary(loading, cache):
     }
     cache[so.id] = summary
     return summary
+
+
+def _serialize_loading_cost_breakdown(loading, summary_cache):
+    """Build consistent set-level cost breakdown dictionary for a BeamLoading."""
+    if not loading:
+        return None
+    return {
+        "beamLoadingId": loading.id,
+        "weftCost": str(loading.weft_cost or Decimal("0.000000")),
+        "sizingBill": str(loading.sizing_bill or Decimal("0.000000")),
+        "likhaiCost": str(loading.likhai_cost or loading.lakhai or Decimal("0.000000")),
+        "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
+        "productionMeters": str(loading.production_meters or Decimal("0.000000")),
+        "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
+        "setProductionSummary": _build_set_production_summary(loading, summary_cache),
+    }
 
 
 class CleanClothStockSerializer(serializers.ModelSerializer):
@@ -800,24 +877,10 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
 
-    def _get_set_production_summary(self, loading):
-        cache = self.context.setdefault("_set_prod_summary_cache", {})
-        return _build_set_production_summary(loading, cache)
-
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
-        if not loading:
-            return None
-        return {
-            "beamLoadingId": loading.id,
-            "weftCost": str(loading.weft_cost or Decimal("0.000000")),
-            "sizingBill": str(loading.sizing_bill or Decimal("0.000000")),
-            "likhaiCost": str(loading.likhai_cost or loading.lakhai or Decimal("0.000000")),
-            "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
-            "productionMeters": str(loading.production_meters or Decimal("0.000000")),
-            "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
-            "setProductionSummary": self._get_set_production_summary(loading),
-        }
+        cache = self.context.setdefault("_set_prod_summary_cache", {})
+        return _serialize_loading_cost_breakdown(loading, cache)
 
     def get_createdBy(self, obj):
         if obj.created_by:
@@ -1077,24 +1140,10 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
 
-    def _get_set_production_summary(self, loading):
-        cache = self.context.setdefault("_set_prod_summary_cache", {})
-        return _build_set_production_summary(loading, cache)
-
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
-        if not loading:
-            return None
-        return {
-            "beamLoadingId": loading.id,
-            "weftCost": str(loading.weft_cost or Decimal("0.000000")),
-            "sizingBill": str(loading.sizing_bill or Decimal("0.000000")),
-            "likhaiCost": str(loading.likhai_cost or loading.lakhai or Decimal("0.000000")),
-            "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
-            "productionMeters": str(loading.production_meters or Decimal("0.000000")),
-            "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
-            "setProductionSummary": self._get_set_production_summary(loading),
-        }
+        cache = self.context.setdefault("_set_prod_summary_cache", {})
+        return _serialize_loading_cost_breakdown(loading, cache)
 
     def get_createdBy(self, obj):
         if obj.created_by:

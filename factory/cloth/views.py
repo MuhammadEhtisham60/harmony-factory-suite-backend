@@ -182,7 +182,14 @@ class ClothPatchViewSet(ModelViewSet):
     """
     queryset = (
         ClothPatch.objects
-        .select_related("loom", "beam", "beam_loading", "cloth_name", "created_by", "updated_by")
+        .select_related(
+            "loom",
+            "beam",
+            "beam_loading__sizing_outcome__yarn_outcome",
+            "cloth_name",
+            "created_by",
+            "updated_by",
+        )
         .prefetch_related("clean_stocks", "defected_stocks")
         .all()
     )
