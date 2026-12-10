@@ -22,12 +22,18 @@ from .models import (
 )
 from .services import (
     create_cloth_patch,
+    calculate_patch_weft_metrics,
     create_clean_cloth_stock,
     update_clean_cloth_stock,
     create_defected_cloth_stock,
     update_defected_cloth_stock,
     validate_patch_allocation,
+    resolve_loading_base_cost_per_meter,
+    resolve_patch_base_cost_per_meter,
     resolve_patch_unit_cost_per_meter,
+    resolve_patch_clean_unit_cost_per_meter,
+    sync_beam_loading_stock_costs,
+    sync_patch_clean_stock_costs,
 )
 
 
@@ -210,6 +216,27 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     productiveLength = serializers.DecimalField(source="productive_length", max_digits=15, decimal_places=6)
     productive_length = serializers.DecimalField(max_digits=15, decimal_places=6, required=False)
 
+    weftYarnRatePerLb = serializers.DecimalField(source="weft_yarn_rate_per_lb", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    weft_yarn_rate_per_lb = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
+    weftWeightPerMeter = serializers.DecimalField(source="weft_weight_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    weft_weight_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
+    weftRatePerMeter = serializers.DecimalField(source="weft_rate_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    weft_rate_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
+    weftCost = serializers.DecimalField(source="weft_cost", max_digits=18, decimal_places=6, required=False)
+    weft_cost = serializers.DecimalField(max_digits=18, decimal_places=6, required=False)
+
+    lakhaiCostPerMeter = serializers.DecimalField(source="lakhai_cost_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    lakhai_cost_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
+    warpingSizingCostPerMeter = serializers.DecimalField(source="warping_sizing_cost_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    warping_sizing_cost_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
+    warpRatePerMeter = serializers.DecimalField(source="warp_rate_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    warp_rate_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
     cleanAllocatedLength = serializers.DecimalField(source="clean_allocated_length", max_digits=15, decimal_places=6, read_only=True)
     clean_allocated_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
 
@@ -234,6 +261,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     set_no = serializers.SerializerMethodField()
     availableLength = serializers.SerializerMethodField()
     available_length = serializers.SerializerMethodField()
+    baseUnitCostPerMeter = serializers.SerializerMethodField()
+    base_unit_cost_per_meter = serializers.SerializerMethodField()
     unitCostPerMeter = serializers.SerializerMethodField()
     unit_cost_per_meter = serializers.SerializerMethodField()
     totalCost = serializers.SerializerMethodField()
@@ -266,6 +295,20 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "bundle_count",
             "productiveLength",
             "productive_length",
+            "weftYarnRatePerLb",
+            "weft_yarn_rate_per_lb",
+            "weftWeightPerMeter",
+            "weft_weight_per_meter",
+            "weftRatePerMeter",
+            "weft_rate_per_meter",
+            "weftCost",
+            "weft_cost",
+            "lakhaiCostPerMeter",
+            "lakhai_cost_per_meter",
+            "warpingSizingCostPerMeter",
+            "warping_sizing_cost_per_meter",
+            "warpRatePerMeter",
+            "warp_rate_per_meter",
             "cleanAllocatedLength",
             "clean_allocated_length",
             "defectedAllocatedLength",
@@ -276,6 +319,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "unallocated_length",
             "availableLength",
             "available_length",
+            "baseUnitCostPerMeter",
+            "base_unit_cost_per_meter",
             "unitCostPerMeter",
             "unit_cost_per_meter",
             "totalCost",
@@ -303,6 +348,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "unallocated_length",
             "availableLength",
             "available_length",
+            "baseUnitCostPerMeter",
+            "base_unit_cost_per_meter",
             "unitCostPerMeter",
             "unit_cost_per_meter",
             "totalCost",
@@ -367,7 +414,7 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     def _get_unit_cost_decimal(self, obj):
         cache = self.context.setdefault("_patch_unit_cost_cache", {})
         if obj.id not in cache:
-            cache[obj.id] = resolve_patch_unit_cost_per_meter(obj)
+            cache[obj.id] = resolve_patch_clean_unit_cost_per_meter(obj)
         return cache[obj.id]
 
     def get_availableLength(self, obj):
@@ -375,6 +422,30 @@ class ClothPatchSerializer(serializers.ModelSerializer):
 
     def get_available_length(self, obj):
         return self.get_availableLength(obj)
+
+    def get_baseUnitCostPerMeter(self, obj):
+        return str(resolve_patch_base_cost_per_meter(obj))
+
+    def get_base_unit_cost_per_meter(self, obj):
+        return self.get_baseUnitCostPerMeter(obj)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        loading = getattr(instance, "beam_loading", None)
+        if loading:
+            if data.get("lakhaiCostPerMeter") is None and loading.lakhai is not None:
+                val = str(loading.lakhai)
+                data["lakhaiCostPerMeter"] = val
+                data["lakhai_cost_per_meter"] = val
+            if data.get("warpingSizingCostPerMeter") is None and loading.warping_sizing_cost_per_meter is not None:
+                val = str(loading.warping_sizing_cost_per_meter)
+                data["warpingSizingCostPerMeter"] = val
+                data["warping_sizing_cost_per_meter"] = val
+            if data.get("warpRatePerMeter") is None and loading.warp_rate_per_meter is not None:
+                val = str(loading.warp_rate_per_meter)
+                data["warpRatePerMeter"] = val
+                data["warp_rate_per_meter"] = val
+        return data
 
     def get_unitCostPerMeter(self, obj):
         return str(self._get_unit_cost_decimal(obj))
@@ -384,8 +455,11 @@ class ClothPatchSerializer(serializers.ModelSerializer):
 
     def get_totalCost(self, obj):
         avail = self._get_available_decimal(obj)
-        unit = self._get_unit_cost_decimal(obj)
-        return str((avail * unit).quantize(Decimal("0.000000")))
+        if avail <= Decimal("0"):
+            return "0.000000"
+        productive = Decimal(str(obj.productive_length or 0))
+        raw_unit = resolve_patch_unit_cost_per_meter(obj)
+        return str((productive * raw_unit).quantize(Decimal("0.000000")))
 
     def get_total_cost(self, obj):
         return self.get_totalCost(obj)
@@ -407,6 +481,13 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "patch_date": "patchDate",
             "bundle_count": "bundleCount",
             "productive_length": "productiveLength",
+            "weft_yarn_rate_per_lb": "weftYarnRatePerLb",
+            "weft_weight_per_meter": "weftWeightPerMeter",
+            "weft_rate_per_meter": "weftRatePerMeter",
+            "weft_cost": "weftCost",
+            "lakhai_cost_per_meter": "lakhaiCostPerMeter",
+            "warping_sizing_cost_per_meter": "warpingSizingCostPerMeter",
+            "warp_rate_per_meter": "warpRatePerMeter",
         }
         for snake, camel in mapping.items():
             if snake in data and camel not in data:
@@ -508,6 +589,12 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             loom_or_id=validated_data.get("loom"),
             beam_or_id=validated_data.get("beam"),
             remarks=validated_data.get("remarks", ""),
+            weft_yarn_rate_per_lb=validated_data.get("weft_yarn_rate_per_lb"),
+            weft_weight_per_meter=validated_data.get("weft_weight_per_meter"),
+            weft_rate_per_meter=validated_data.get("weft_rate_per_meter"),
+            lakhai_cost_per_meter=validated_data.get("lakhai_cost_per_meter"),
+            warping_sizing_cost_per_meter=validated_data.get("warping_sizing_cost_per_meter"),
+            warp_rate_per_meter=validated_data.get("warp_rate_per_meter"),
             user=user,
             request=self.context.get("request"),
         )
@@ -517,9 +604,30 @@ class ClothPatchSerializer(serializers.ModelSerializer):
         user = self.context["request"].user if "request" in self.context and self.context["request"].user.is_authenticated else None
         for attr, val in validated_data.items():
             setattr(instance, attr, val)
+
+        if any(
+            k in validated_data
+            for k in ("productive_length", "weft_yarn_rate_per_lb", "weft_weight_per_meter", "weft_rate_per_meter")
+        ):
+            metrics = calculate_patch_weft_metrics(
+                loading=instance.beam_loading,
+                cloth_name_obj=instance.cloth_name,
+                productive_length=instance.productive_length,
+                weft_yarn_rate_per_lb=instance.weft_yarn_rate_per_lb,
+                weft_weight_per_meter=instance.weft_weight_per_meter,
+                weft_rate_per_meter=instance.weft_rate_per_meter,
+            )
+            instance.weft_yarn_rate_per_lb = metrics["weft_yarn_rate_per_lb"]
+            instance.weft_weight_per_meter = metrics["weft_weight_per_meter"]
+            instance.weft_rate_per_meter = metrics["weft_rate_per_meter"]
+            instance.weft_cost = metrics["weft_cost"]
+
         if user:
             instance.updated_by = user
         instance.save()
+        sync_patch_clean_stock_costs(instance.id)
+        if instance.beam_loading_id:
+            sync_beam_loading_stock_costs(instance.beam_loading_id)
         return instance
 
 
@@ -723,14 +831,87 @@ def _serialize_loading_cost_breakdown(loading, summary_cache):
     """Build consistent set-level cost breakdown dictionary for a BeamLoading."""
     if not loading:
         return None
+
+    patch_agg_cache = summary_cache.setdefault("_patch_weft_agg", {})
+    if loading.id not in patch_agg_cache:
+        patches = list(
+            ClothPatch.objects.filter(beam_loading_id=loading.id).only(
+                "productive_length",
+                "weft_rate_per_meter",
+                "weft_weight_per_meter",
+                "weft_cost",
+            )
+        )
+        patch_weft_total = Decimal("0.000000")
+        patch_weft_meters = Decimal("0.000000")
+        latest_weft_weight = Decimal("0.000000")
+        for p in patches:
+            p_len = Decimal(str(p.productive_length or 0))
+            p_rpm = Decimal(str(p.weft_rate_per_meter or 0))
+            p_wt = Decimal(str(p.weft_weight_per_meter or 0))
+            p_cost = Decimal(str(p.weft_cost or 0))
+            if p_cost <= Decimal("0") and p_rpm > Decimal("0") and p_len > Decimal("0"):
+                p_cost = (p_rpm * p_len).quantize(Decimal("0.000001"))
+            if p_cost > Decimal("0") or p_rpm > Decimal("0"):
+                patch_weft_total += p_cost
+                patch_weft_meters += max(Decimal("0"), p_len)
+                if p_wt > Decimal("0") and latest_weft_weight <= Decimal("0"):
+                    latest_weft_weight = p_wt
+        patch_agg_cache[loading.id] = (patch_weft_total, patch_weft_meters, latest_weft_weight)
+
+    patch_weft_total, patch_weft_meters, latest_weft_weight = patch_agg_cache[loading.id]
+
+    prod_meters = Decimal(str(loading.production_meters or 0))
+    yarn_bags_cost = Decimal(str(loading.weft_cost or 0))
+    sizing_bill = Decimal(str(loading.sizing_bill or 0))
+    likhai_cost = Decimal(str(loading.likhai_cost or loading.lakhai or 0))
+    loading_weft_rpm = Decimal(str(loading.weft_rate_per_meter or 0))
+    loading_weft_wt = Decimal(str(loading.weft_weight_per_meter or 0))
+
+    if patch_weft_total > Decimal("0"):
+        weft_per_meter_total = patch_weft_total.quantize(Decimal("0.000000"))
+        effective_weft_rpm = (
+            (patch_weft_total / patch_weft_meters).quantize(Decimal("0.000001"))
+            if patch_weft_meters > Decimal("0")
+            else loading_weft_rpm
+        )
+        effective_weft_wt = latest_weft_weight if latest_weft_weight > Decimal("0") else loading_weft_wt
+        effective_total_set_cost = (yarn_bags_cost + sizing_bill + likhai_cost + weft_per_meter_total).quantize(Decimal("0.000000"))
+    else:
+        effective_weft_rpm = loading_weft_rpm
+        effective_weft_wt = loading_weft_wt
+        weft_per_meter_total = (
+            (loading_weft_rpm * prod_meters).quantize(Decimal("0.000000"))
+            if loading_weft_rpm > Decimal("0") and prod_meters > Decimal("0")
+            else Decimal("0.000000")
+        )
+        effective_total_set_cost = Decimal(str(loading.total_set_cost or 0))
+
+    lakhai_pm = Decimal(str(loading.lakhai or 0))
+    warping_sizing_pm = Decimal(str(loading.warping_sizing_cost_per_meter or 0))
+    warp_rpm = Decimal(str(loading.warp_rate_per_meter or 0))
+    direct_base_sum = lakhai_pm + warping_sizing_pm + warp_rpm
+    effective_cpm = (
+        (direct_base_sum + effective_weft_rpm).quantize(Decimal("0.000000"))
+        if direct_base_sum > Decimal("0")
+        else Decimal(str(loading.cost_per_meter or 0))
+    )
+
     return {
         "beamLoadingId": loading.id,
-        "weftCost": str(loading.weft_cost or Decimal("0.000000")),
-        "sizingBill": str(loading.sizing_bill or Decimal("0.000000")),
-        "likhaiCost": str(loading.likhai_cost or loading.lakhai or Decimal("0.000000")),
-        "totalSetCost": str(loading.total_set_cost or Decimal("0.000000")),
-        "productionMeters": str(loading.production_meters or Decimal("0.000000")),
-        "costPerMeter": str(loading.cost_per_meter or Decimal("0.000000")),
+        "lakhaiCostPerMeter": str(loading.lakhai or Decimal("0.000000")),
+        "warpRatePerMeter": str(loading.warp_rate_per_meter or Decimal("0.000000")),
+        "warpWeightPerMeter": str(loading.warp_weight_per_meter or Decimal("0.000000")),
+        "weftRatePerMeter": str(effective_weft_rpm or Decimal("0.000000")),
+        "weftWeightPerMeter": str(effective_weft_wt or Decimal("0.000000")),
+        "warpingSizingCostPerMeter": str(loading.warping_sizing_cost_per_meter or Decimal("0.000000")),
+        "weftCost": str(yarn_bags_cost or Decimal("0.000000")),
+        "weftPerMeterCost": str(weft_per_meter_total),
+        "sizingBill": str(sizing_bill or Decimal("0.000000")),
+        "likhaiCost": str(likhai_cost or Decimal("0.000000")),
+        "totalSetCost": str(effective_total_set_cost),
+        "productionMeters": str(prod_meters or Decimal("0.000000")),
+        "costPerMeter": str(effective_cpm),
         "setProductionSummary": _build_set_production_summary(loading, summary_cache),
     }
 
@@ -780,6 +961,13 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
     totalCost = serializers.DecimalField(source="total_cost", max_digits=18, decimal_places=6, read_only=True)
     total_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
 
+    weftYarnRatePerLb = serializers.SerializerMethodField()
+    weftRatePerMeter = serializers.SerializerMethodField()
+    weftCost = serializers.SerializerMethodField()
+    lakhaiCostPerMeter = serializers.SerializerMethodField()
+    warpingSizingCostPerMeter = serializers.SerializerMethodField()
+    warpRatePerMeter = serializers.SerializerMethodField()
+
     setCostBreakdown = serializers.SerializerMethodField()
 
     stockDate = serializers.DateField(source="stock_date")
@@ -820,6 +1008,12 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "unit_cost_per_meter",
             "totalCost",
             "total_cost",
+            "weftYarnRatePerLb",
+            "weftRatePerMeter",
+            "weftCost",
+            "lakhaiCostPerMeter",
+            "warpingSizingCostPerMeter",
+            "warpRatePerMeter",
             "setCostBreakdown",
             "stockDate",
             "stock_date",
@@ -876,6 +1070,39 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
 
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
+
+    def get_weftYarnRatePerLb(self, obj):
+        val = getattr(getattr(obj, "cloth_patch", None), "weft_yarn_rate_per_lb", None)
+        return str(val) if val is not None else "0.000000"
+
+    def get_weftRatePerMeter(self, obj):
+        val = getattr(getattr(obj, "cloth_patch", None), "weft_rate_per_meter", None)
+        return str(val) if val is not None else "0.000000"
+
+    def get_weftCost(self, obj):
+        val = getattr(getattr(obj, "cloth_patch", None), "weft_cost", None)
+        return str(val) if val is not None else "0.000000"
+
+    def get_lakhaiCostPerMeter(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        val = getattr(patch, "lakhai_cost_per_meter", None)
+        if val is None and patch and getattr(patch, "beam_loading", None):
+            val = patch.beam_loading.lakhai
+        return str(val) if val is not None else "0.000000"
+
+    def get_warpingSizingCostPerMeter(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        val = getattr(patch, "warping_sizing_cost_per_meter", None)
+        if val is None and patch and getattr(patch, "beam_loading", None):
+            val = patch.beam_loading.warping_sizing_cost_per_meter
+        return str(val) if val is not None else "0.000000"
+
+    def get_warpRatePerMeter(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        val = getattr(patch, "warp_rate_per_meter", None)
+        if val is None and patch and getattr(patch, "beam_loading", None):
+            val = patch.beam_loading.warp_rate_per_meter
+        return str(val) if val is not None else "0.000000"
 
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)
@@ -1139,6 +1366,39 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
 
     def get_patch_productive_length(self, obj):
         return self.get_patchProductiveLength(obj)
+
+    def get_weftYarnRatePerLb(self, obj):
+        val = getattr(getattr(obj, "cloth_patch", None), "weft_yarn_rate_per_lb", None)
+        return str(val) if val is not None else "0.000000"
+
+    def get_weftRatePerMeter(self, obj):
+        val = getattr(getattr(obj, "cloth_patch", None), "weft_rate_per_meter", None)
+        return str(val) if val is not None else "0.000000"
+
+    def get_weftCost(self, obj):
+        val = getattr(getattr(obj, "cloth_patch", None), "weft_cost", None)
+        return str(val) if val is not None else "0.000000"
+
+    def get_lakhaiCostPerMeter(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        val = getattr(patch, "lakhai_cost_per_meter", None)
+        if val is None and patch and getattr(patch, "beam_loading", None):
+            val = patch.beam_loading.lakhai
+        return str(val) if val is not None else "0.000000"
+
+    def get_warpingSizingCostPerMeter(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        val = getattr(patch, "warping_sizing_cost_per_meter", None)
+        if val is None and patch and getattr(patch, "beam_loading", None):
+            val = patch.beam_loading.warping_sizing_cost_per_meter
+        return str(val) if val is not None else "0.000000"
+
+    def get_warpRatePerMeter(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        val = getattr(patch, "warp_rate_per_meter", None)
+        if val is None and patch and getattr(patch, "beam_loading", None):
+            val = patch.beam_loading.warp_rate_per_meter
+        return str(val) if val is not None else "0.000000"
 
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)

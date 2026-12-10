@@ -294,3 +294,102 @@ class LoomViewSet(ModelViewSet):
                 },
             }
         )
+
+    @action(detail=False, methods=["get", "put", "patch", "post"], url_path="weft-rate")
+    def weft_rate(self, request):
+        """
+        GET  /factory/looms/weft-rate/ – retrieve current daily weft yarn rate per lb (applies to all looms).
+        PUT/PATCH/POST /factory/looms/weft-rate/ – update daily weft yarn rate per lb for all looms.
+        """
+        from decimal import Decimal, InvalidOperation
+        from .models import LoomFloorSetting
+
+        setting_obj = LoomFloorSetting.get_solo()
+
+        if request.method == "GET":
+            return Response({
+                "success": True,
+                "data": {
+                    "weftYarnRatePerLb": str(setting_obj.weft_yarn_rate_per_lb),
+                    "weft_yarn_rate_per_lb": str(setting_obj.weft_yarn_rate_per_lb),
+                    "updatedAt": setting_obj.updated_at,
+                    "updatedBy": (
+                        {"id": setting_obj.updated_by.id, "username": setting_obj.updated_by.username}
+                        if setting_obj.updated_by
+                        else None
+                    ),
+                },
+            })
+
+        raw_val = (
+            request.data.get("weftYarnRatePerLb")
+            if request.data.get("weftYarnRatePerLb") is not None
+            else request.data.get("weft_yarn_rate_per_lb")
+        )
+        if raw_val is None:
+            raw_val = (
+                request.data.get("ratePerLb")
+                if request.data.get("ratePerLb") is not None
+                else request.data.get("rate_per_lb")
+            )
+
+        if raw_val is None or str(raw_val).strip() == "":
+            return Response(
+                {
+                    "success": False,
+                    "message": "Rate of weft yarn per lb is required.",
+                    "errors": {"weftYarnRatePerLb": ["Please enter a valid non-negative rate."]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            rate_dec = Decimal(str(raw_val).strip()).quantize(Decimal("0.000001"))
+        except (InvalidOperation, ValueError):
+            return Response(
+                {
+                    "success": False,
+                    "message": "Invalid weft yarn rate per lb.",
+                    "errors": {"weftYarnRatePerLb": ["Must be a valid decimal number."]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if rate_dec < Decimal("0"):
+            return Response(
+                {
+                    "success": False,
+                    "message": "Weft yarn rate per lb cannot be negative.",
+                    "errors": {"weftYarnRatePerLb": ["Rate must be zero or greater."]},
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        setting_obj.weft_yarn_rate_per_lb = rate_dec
+        if request.user and request.user.is_authenticated:
+            setting_obj.updated_by = request.user
+        setting_obj.save()
+
+        log_activity(
+            request=request,
+            action="Update Loom Floor Weft Rate",
+            description=f"Updated global daily weft yarn rate per lb to Rs {setting_obj.weft_yarn_rate_per_lb}/lb for all looms.",
+            module="Factory – Looms",
+            status="Success",
+            user=request.user,
+        )
+
+        return Response({
+            "success": True,
+            "message": f"Daily weft yarn rate (Rs {setting_obj.weft_yarn_rate_per_lb}/lb) applied to all looms.",
+            "data": {
+                "weftYarnRatePerLb": str(setting_obj.weft_yarn_rate_per_lb),
+                "weft_yarn_rate_per_lb": str(setting_obj.weft_yarn_rate_per_lb),
+                "updatedAt": setting_obj.updated_at,
+                "updatedBy": (
+                    {"id": setting_obj.updated_by.id, "username": setting_obj.updated_by.username}
+                    if setting_obj.updated_by
+                    else None
+                ),
+            },
+        })

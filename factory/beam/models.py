@@ -233,6 +233,22 @@ class BeamLoading(models.Model):
         help_text="Warp weight per meter in lbs"
     )
 
+    weft_rate_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Weft rate / cost per meter"
+    )
+
+    weft_weight_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Weft weight per meter in lbs"
+    )
+
     production_per_day = models.DecimalField(
         max_digits=15,
         decimal_places=4,
@@ -303,8 +319,8 @@ class BeamLoading(models.Model):
 
     def recalculate_set_costs(self):
         """
-        Safely compute total_set_cost and cost_per_meter from the three
-        individual production set cost components (weft_cost, sizing_bill, likhai_cost).
+        Safely compute total_set_cost and cost_per_meter from the production set cost
+        components (weft_cost, sizing_bill, likhai_cost, and weft_rate_per_meter × meters).
         Handles zero meters and missing/null values safely.
         """
         weft = Decimal(str(self.weft_cost or 0))
@@ -321,18 +337,30 @@ class BeamLoading(models.Model):
         if likhai < Decimal("0"):
             likhai = Decimal("0")
 
+        weft_rpm = Decimal(str(self.weft_rate_per_meter or 0))
+        if weft_rpm < Decimal("0"):
+            weft_rpm = Decimal("0")
+
         self.weft_cost = weft.quantize(Decimal("0.000001"))
         self.sizing_bill = sizing.quantize(Decimal("0.000001"))
         self.likhai_cost = likhai.quantize(Decimal("0.000001"))
-        self.total_set_cost = (weft + sizing + likhai).quantize(Decimal("0.000001"))
 
         meters = Decimal(str(self.production_meters or 0))
         if meters <= Decimal("0") and self.expected_length is not None and Decimal(str(self.expected_length)) > Decimal("0"):
             meters = Decimal(str(self.expected_length))
             self.production_meters = meters.quantize(Decimal("0.000001"))
 
+        weft_per_meter_total = (
+            (weft_rpm * meters).quantize(Decimal("0.000001"))
+            if meters > Decimal("0")
+            else Decimal("0.000000")
+        )
+        self.total_set_cost = (weft + sizing + likhai + weft_per_meter_total).quantize(Decimal("0.000001"))
+
         if meters > Decimal("0"):
             self.cost_per_meter = (self.total_set_cost / meters).quantize(Decimal("0.000001"))
+        elif weft_rpm > Decimal("0"):
+            self.cost_per_meter = weft_rpm.quantize(Decimal("0.000001"))
         else:
             self.cost_per_meter = Decimal("0.000000")
 

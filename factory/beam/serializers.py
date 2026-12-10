@@ -535,6 +535,32 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
+    weftRatePerMeter = serializers.DecimalField(
+        source="weft_rate_per_meter",
+        max_digits=15,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    weft_rate_per_meter = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    weftWeightPerMeter = serializers.DecimalField(
+        source="weft_weight_per_meter",
+        max_digits=15,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
+    weft_weight_per_meter = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        required=False,
+        allow_null=True,
+    )
     productionPerDay = serializers.DecimalField(
         source="production_per_day",
         max_digits=15,
@@ -709,6 +735,10 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             "warp_rate_per_meter",
             "warpWeightPerMeter",
             "warp_weight_per_meter",
+            "weftRatePerMeter",
+            "weft_rate_per_meter",
+            "weftWeightPerMeter",
+            "weft_weight_per_meter",
             "productionPerDay",
             "production_per_day",
             "loomRpm",
@@ -906,6 +936,8 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             "warping_sizing_cost_per_meter": "warpingSizingCostPerMeter",
             "warp_rate_per_meter": "warpRatePerMeter",
             "warp_weight_per_meter": "warpWeightPerMeter",
+            "weft_rate_per_meter": "weftRatePerMeter",
+            "weft_weight_per_meter": "weftWeightPerMeter",
             "production_per_day": "productionPerDay",
             "loom_rpm": "loomRpm",
             "working_hours": "workingHours",

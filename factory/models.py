@@ -5,7 +5,7 @@ Imports all models from subpackages so Django core commands (e.g. dumpdata) reco
 
 from factory.purchase.supplier.models import Supplier, SupplierBankAccount
 from factory.sales.customer.models import Customer, CustomerBankAccount
-from factory.loom.models import Loom
+from factory.loom.models import Loom, LoomFloorSetting
 from factory.beam.models import Beam, BeamLoading, Production, BeamDismountReconciliation
 from factory.yarn.yarn_buyer.models import YarnBuyer
 from factory.yarn.yarn_name.models import YarnName

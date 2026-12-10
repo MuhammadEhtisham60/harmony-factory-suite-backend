@@ -16,7 +16,7 @@ from django.db.models import Sum
 from rest_framework.exceptions import ValidationError
 
 from factory.beam.models import Beam, BeamLoading
-from factory.loom.models import Loom
+from factory.loom.models import Loom, LoomFloorSetting
 from audit_logs.utils import log_activity
 from .models import (
     ClothName,
@@ -29,6 +29,134 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+def _parse_weft_knot_decimal(raw_val):
+    """
+    Parse weft count / knot string (e.g. '40/1' -> 40, '40/2' -> 20, '40' -> 40) to positive Decimal.
+    """
+    if raw_val is None:
+        return None
+    s = str(raw_val).strip()
+    if not s:
+        return None
+    try:
+        if "/" in s:
+            parts = [p.strip() for p in s.split("/")]
+            num = Decimal(parts[0])
+            ply = Decimal(parts[1]) if len(parts) > 1 and parts[1] else Decimal("1")
+            if num > Decimal("0") and ply > Decimal("0"):
+                return (num / ply) if ply > Decimal("1") else num
+            return None
+        val = Decimal(s)
+        return val if val > Decimal("0") else None
+    except Exception:
+        return None
+
+
+def calculate_patch_weft_metrics(
+    loading,
+    cloth_name_obj,
+    productive_length,
+    weft_yarn_rate_per_lb=None,
+    weft_weight_per_meter=None,
+    weft_rate_per_meter=None,
+):
+    """
+    Compute weft weight/m, weft rate/m, and total weft cost for a cut patch:
+      Wazan of Weft / m = ((Pick * Arz) / Knot) * 0.00062 * 2.2046
+      Weft Rate / m     = Wazan of Weft / m * Weft Yarn Rate / lb
+      Patch Weft Cost   = Weft Rate / m * Productive Length
+    Defaults weft_yarn_rate_per_lb from LoomFloorSetting when omitted.
+    """
+    length_dec = Decimal(str(productive_length or 0))
+    if length_dec < Decimal("0"):
+        length_dec = Decimal("0")
+
+    rate_per_lb_dec = None
+    if weft_yarn_rate_per_lb is not None and str(weft_yarn_rate_per_lb).strip() != "":
+        try:
+            rate_per_lb_dec = Decimal(str(weft_yarn_rate_per_lb)).quantize(Decimal("0.000001"))
+        except Exception:
+            rate_per_lb_dec = None
+
+    if rate_per_lb_dec is None:
+        floor_setting = LoomFloorSetting.get_solo()
+        rate_per_lb_dec = Decimal(str(floor_setting.weft_yarn_rate_per_lb or 0)).quantize(Decimal("0.000001"))
+
+    if rate_per_lb_dec < Decimal("0"):
+        rate_per_lb_dec = Decimal("0.000000")
+
+    weight_dec = None
+    if weft_weight_per_meter is not None and str(weft_weight_per_meter).strip() != "":
+        try:
+            weight_dec = Decimal(str(weft_weight_per_meter)).quantize(Decimal("0.000001"))
+        except Exception:
+            weight_dec = None
+
+    if weight_dec is None or weight_dec <= Decimal("0"):
+        pick_raw = (
+            getattr(cloth_name_obj, "pick_count", None)
+            or getattr(loading, "pick_count", None)
+            or getattr(loading, "pick", None)
+        )
+        arz_raw = (
+            getattr(cloth_name_obj, "reed_width", None)
+            or getattr(loading, "reed_width", None)
+            or getattr(loading, "width", None)
+        )
+        knot_raw = (
+            getattr(cloth_name_obj, "weft_count", None)
+            or getattr(loading, "weft_count", None)
+        )
+        try:
+            pick_dec = Decimal(str(pick_raw)) if pick_raw else Decimal("0")
+            arz_dec = Decimal(str(arz_raw)) if arz_raw else Decimal("0")
+            knot_dec = _parse_weft_knot_decimal(knot_raw) or Decimal("0")
+            if pick_dec > Decimal("0") and arz_dec > Decimal("0") and knot_dec > Decimal("0"):
+                weight_dec = (
+                    ((pick_dec * arz_dec) / knot_dec) * Decimal("0.00062") * Decimal("2.2046")
+                ).quantize(Decimal("0.000001"))
+            else:
+                weight_dec = Decimal("0.000000")
+        except Exception:
+            weight_dec = Decimal("0.000000")
+
+    rate_pm_dec = None
+    if weft_rate_per_meter is not None and str(weft_rate_per_meter).strip() != "":
+        try:
+            rate_pm_dec = Decimal(str(weft_rate_per_meter)).quantize(Decimal("0.000001"))
+        except Exception:
+            rate_pm_dec = None
+
+    if rate_pm_dec is None:
+        if weight_dec > Decimal("0") and rate_per_lb_dec > Decimal("0"):
+            rate_pm_dec = (weight_dec * rate_per_lb_dec).quantize(Decimal("0.000001"))
+        else:
+            rate_pm_dec = Decimal("0.000000")
+
+    if rate_pm_dec < Decimal("0"):
+        rate_pm_dec = Decimal("0.000000")
+
+    weft_cost_dec = (rate_pm_dec * length_dec).quantize(Decimal("0.000001"))
+
+    return {
+        "weft_yarn_rate_per_lb": rate_per_lb_dec,
+        "weft_weight_per_meter": weight_dec,
+        "weft_rate_per_meter": rate_pm_dec,
+        "weft_cost": weft_cost_dec,
+    }
+
+
+def _resolve_optional_decimal(explicit_val, fallback_val):
+    for candidate in (explicit_val, fallback_val):
+        if candidate is not None and str(candidate).strip() != "":
+            try:
+                val = Decimal(str(candidate)).quantize(Decimal("0.000001"))
+                return val if val >= Decimal("0") else Decimal("0.000000")
+            except Exception:
+                continue
+    return None
+
+
 def create_cloth_patch(
     beam_loading_or_id,
     patch_number,
@@ -39,6 +167,12 @@ def create_cloth_patch(
     loom_or_id=None,
     beam_or_id=None,
     remarks="",
+    weft_yarn_rate_per_lb=None,
+    weft_weight_per_meter=None,
+    weft_rate_per_meter=None,
+    lakhai_cost_per_meter=None,
+    warping_sizing_cost_per_meter=None,
+    warp_rate_per_meter=None,
     user=None,
     request=None,
 ):
@@ -150,6 +284,26 @@ def create_cloth_patch(
                     seq += 1
                 target_patch_number = f"{prefix}{str(seq).zfill(len(num_str))}"
 
+        # Compute Cut-Patch Weft Rate per Meter & Weft Cost (using Loom Floor daily rate if omitted)
+        weft_metrics = calculate_patch_weft_metrics(
+            loading=loading,
+            cloth_name_obj=cloth_name_obj,
+            productive_length=length_dec,
+            weft_yarn_rate_per_lb=weft_yarn_rate_per_lb,
+            weft_weight_per_meter=weft_weight_per_meter,
+            weft_rate_per_meter=weft_rate_per_meter,
+        )
+
+        resolved_lakhai_pm = _resolve_optional_decimal(lakhai_cost_per_meter, getattr(loading, "lakhai", None))
+        resolved_warping_sizing_pm = _resolve_optional_decimal(
+            warping_sizing_cost_per_meter,
+            getattr(loading, "warping_sizing_cost_per_meter", None),
+        )
+        resolved_warp_rpm = _resolve_optional_decimal(
+            warp_rate_per_meter,
+            getattr(loading, "warp_rate_per_meter", None),
+        )
+
         # Create ClothPatch
         try:
             patch = ClothPatch.objects.create(
@@ -161,6 +315,13 @@ def create_cloth_patch(
                 patch_date=patch_date,
                 bundle_count=int(bundle_count or 1),
                 productive_length=length_dec,
+                weft_yarn_rate_per_lb=weft_metrics["weft_yarn_rate_per_lb"],
+                weft_weight_per_meter=weft_metrics["weft_weight_per_meter"],
+                weft_rate_per_meter=weft_metrics["weft_rate_per_meter"],
+                weft_cost=weft_metrics["weft_cost"],
+                lakhai_cost_per_meter=resolved_lakhai_pm,
+                warping_sizing_cost_per_meter=resolved_warping_sizing_pm,
+                warp_rate_per_meter=resolved_warp_rpm,
                 remarks=remarks or "",
                 created_by=user,
                 updated_by=user,
@@ -257,35 +418,32 @@ def validate_patch_allocation(
     return alloc_dec
 
 
-def resolve_patch_unit_cost_per_meter(cloth_patch):
+def resolve_loading_base_cost_per_meter(loading):
     """
-    Resolve the authoritative cost per meter (Rs./m) for a ClothPatch from its
-    originating BeamLoading production set:
-      Total Set Cost = Weft Cost + Sizing Bill + Likhai Cost
-      Cost Per Meter = Total Set Cost / Total Fabric Meters Produced
-    Safely handles zero meters and missing/null cost values.
+    Resolve base cost per meter (Rs./m) for a BeamLoading excluding weft_rate_per_meter:
+      Base Set Cost = Yarn Bags Cost (weft_cost) + Sizing Bill + Likhai Cost
+      Base Cost Per Meter = Base Set Cost / Production Meters
     """
-    loading = getattr(cloth_patch, "beam_loading", None)
     if not loading:
         return Decimal("0.000000")
 
-    if loading.cost_per_meter is not None and Decimal(str(loading.cost_per_meter)) > Decimal("0"):
-        return Decimal(str(loading.cost_per_meter)).quantize(Decimal("0.000001"))
+    weft = Decimal(str(loading.weft_cost or 0))
+    sizing = Decimal(str(loading.sizing_bill or 0))
+    likhai = Decimal(str(loading.likhai_cost or loading.lakhai or 0))
+    so = getattr(loading, "sizing_outcome", None)
+    if weft <= Decimal("0") and so and getattr(so, "yarn_outcome", None):
+        weft = Decimal(str(getattr(so.yarn_outcome, "total_price", None) or 0))
+    if sizing <= Decimal("0") and so:
+        sizing = Decimal(str(getattr(so, "total_rate", None) or 0))
 
-    total_set_cost = Decimal(str(loading.total_set_cost or 0))
-    if total_set_cost <= Decimal("0"):
-        weft = Decimal(str(loading.weft_cost or 0))
-        sizing = Decimal(str(loading.sizing_bill or 0))
-        likhai = Decimal(str(loading.likhai_cost or loading.lakhai or 0))
-        so = getattr(loading, "sizing_outcome", None)
-        if weft <= Decimal("0") and so and getattr(so, "yarn_outcome", None):
-            weft = Decimal(str(getattr(so.yarn_outcome, "total_price", None) or 0))
-        if sizing <= Decimal("0") and so:
-            sizing = Decimal(str(getattr(so, "total_rate", None) or 0))
-        total_set_cost = weft + sizing + likhai
+    if weft < Decimal("0"):
+        weft = Decimal("0")
+    if sizing < Decimal("0"):
+        sizing = Decimal("0")
+    if likhai < Decimal("0"):
+        likhai = Decimal("0")
 
-    if total_set_cost <= Decimal("0"):
-        return Decimal("0.000000")
+    base_total = weft + sizing + likhai
 
     meters = Decimal(str(loading.production_meters or 0))
     if meters <= Decimal("0") and loading.expected_length is not None and Decimal(str(loading.expected_length)) > Decimal("0"):
@@ -298,10 +456,153 @@ def resolve_patch_unit_cost_per_meter(cloth_patch):
         )
         meters = patch_sum
 
-    if meters <= Decimal("0"):
+    if base_total <= Decimal("0") or meters <= Decimal("0"):
         return Decimal("0.000000")
 
-    return (total_set_cost / meters).quantize(Decimal("0.000001"))
+    return (base_total / meters).quantize(Decimal("0.000001"))
+
+
+def resolve_patch_base_cost_per_meter(cloth_patch):
+    """
+    Resolve the non-weft base cost per meter (Rs./m) for a ClothPatch:
+      Uses the 3 mounted per-meter components (Lakhai + Warping/Sizing Cost PM + Warp Rate PM)
+      from the ClothPatch snapshot (falling back to BeamLoading fields).
+      Falls back to total base set cost / meters only if none of those 3 per-meter rates exist.
+    """
+    loading = getattr(cloth_patch, "beam_loading", None)
+
+    lakhai_pm = _resolve_optional_decimal(
+        getattr(cloth_patch, "lakhai_cost_per_meter", None),
+        getattr(loading, "lakhai", None) if loading else None,
+    ) or Decimal("0.000000")
+    warping_sizing_pm = _resolve_optional_decimal(
+        getattr(cloth_patch, "warping_sizing_cost_per_meter", None),
+        getattr(loading, "warping_sizing_cost_per_meter", None) if loading else None,
+    ) or Decimal("0.000000")
+    warp_pm = _resolve_optional_decimal(
+        getattr(cloth_patch, "warp_rate_per_meter", None),
+        getattr(loading, "warp_rate_per_meter", None) if loading else None,
+    ) or Decimal("0.000000")
+
+    direct_base_sum = (lakhai_pm + warping_sizing_pm + warp_pm).quantize(Decimal("0.000001"))
+    if direct_base_sum > Decimal("0"):
+        return direct_base_sum
+
+    return resolve_loading_base_cost_per_meter(loading)
+
+
+def resolve_patch_unit_cost_per_meter(cloth_patch):
+    """
+    Resolve the authoritative cost per meter (Rs./m) for a ClothPatch:
+      Unit Cost / m = Lakhai / m + Warping/Sizing Cost / m + Warp Rate / m + Weft Rate / m
+    Falls back to legacy BeamLoading.cost_per_meter / BeamLoading.weft_rate_per_meter when
+    neither per-meter base fields nor patch.weft_rate_per_meter are set.
+    """
+    loading = getattr(cloth_patch, "beam_loading", None)
+    patch_weft_rpm = Decimal(str(getattr(cloth_patch, "weft_rate_per_meter", None) or 0))
+    if patch_weft_rpm < Decimal("0"):
+        patch_weft_rpm = Decimal("0")
+
+    base_cpm = resolve_patch_base_cost_per_meter(cloth_patch)
+
+    if patch_weft_rpm > Decimal("0"):
+        return (base_cpm + patch_weft_rpm).quantize(Decimal("0.000001"))
+
+    if not loading:
+        return base_cpm
+
+    # Check if per-meter components exist directly on loading
+    loading_lakhai = Decimal(str(getattr(loading, "lakhai", None) or 0))
+    loading_ws = Decimal(str(getattr(loading, "warping_sizing_cost_per_meter", None) or 0))
+    loading_warp = Decimal(str(getattr(loading, "warp_rate_per_meter", None) or 0))
+    loading_weft_rpm = Decimal(str(getattr(loading, "weft_rate_per_meter", None) or 0))
+    if loading_lakhai > Decimal("0") or loading_ws > Decimal("0") or loading_warp > Decimal("0"):
+        return (base_cpm + max(Decimal("0"), loading_weft_rpm)).quantize(Decimal("0.000001"))
+
+    if loading.cost_per_meter is not None and Decimal(str(loading.cost_per_meter)) > Decimal("0"):
+        return Decimal(str(loading.cost_per_meter)).quantize(Decimal("0.000001"))
+
+    if loading_weft_rpm > Decimal("0"):
+        return (base_cpm + loading_weft_rpm).quantize(Decimal("0.000001"))
+
+    return base_cpm
+
+
+def resolve_patch_clean_unit_cost_per_meter(cloth_patch):
+    """
+    Effective unit cost per meter (Rs./m) for the clean/usable cloth of a ClothPatch.
+    Merges any defected cloth cost into the usable clean meters so that 0 cost stays
+    on defected cloth and full patch production cost stays on clean cloth:
+      effective_clean_unit_cost = (productive_length * patch_unit_cost) / (productive_length - defected_length)
+    """
+    base_unit_cost = resolve_patch_unit_cost_per_meter(cloth_patch)
+    productive = Decimal(str(getattr(cloth_patch, "productive_length", None) or 0))
+    defected = Decimal(str(getattr(cloth_patch, "defected_allocated_length", None) or 0))
+    if defected < Decimal("0"):
+        defected = Decimal("0")
+    usable = productive - defected
+    if defected > Decimal("0") and productive > Decimal("0") and usable > Decimal("0"):
+        full_cost = productive * base_unit_cost
+        return (full_cost / usable).quantize(Decimal("0.000001"))
+    return base_unit_cost
+
+
+def sync_patch_clean_stock_costs(cloth_patch_or_id):
+    """
+    Transactionally resynchronizes all CleanClothStock rows linked to a ClothPatch
+    so the full patch production cost (including defected meters' cost) is absorbed
+    into its clean cloth stock, then resynchronizes affected ClothStock masters.
+    """
+    patch_id = cloth_patch_or_id.id if hasattr(cloth_patch_or_id, "id") else cloth_patch_or_id
+    with transaction.atomic():
+        patch = (
+            ClothPatch.objects
+            .select_for_update()
+            .select_related("beam_loading__sizing_outcome__yarn_outcome")
+            .get(id=patch_id)
+        )
+        clean_records = list(
+            CleanClothStock.objects
+            .select_for_update()
+            .filter(cloth_patch=patch)
+            .order_by("id")
+        )
+        if not clean_records:
+            return
+
+        base_unit_cost = resolve_patch_unit_cost_per_meter(patch)
+        productive = Decimal(str(patch.productive_length or 0))
+        defected = Decimal(str(patch.defected_allocated_length or 0))
+        if defected < Decimal("0"):
+            defected = Decimal("0")
+        usable = max(Decimal("0"), productive - defected)
+        full_patch_cost = (productive * base_unit_cost).quantize(Decimal("0.000001"))
+        clean_unit_cost = resolve_patch_clean_unit_cost_per_meter(patch)
+
+        total_clean_alloc = sum(Decimal(str(r.total_length or 0)) for r in clean_records)
+        is_fully_cleaned = usable > Decimal("0") and abs(total_clean_alloc - usable) <= Decimal("0.000001")
+
+        running_cost = Decimal("0.000000")
+        affected_stock_ids = set()
+        last_idx = len(clean_records) - 1
+
+        for idx, rec in enumerate(clean_records):
+            rec_len = Decimal(str(rec.total_length or 0))
+            if is_fully_cleaned and idx == last_idx and rec_len > Decimal("0"):
+                line_cost = max(Decimal("0.000000"), (full_patch_cost - running_cost).quantize(Decimal("0.000001")))
+                rec_unit = (line_cost / rec_len).quantize(Decimal("0.000001"))
+            else:
+                rec_unit = clean_unit_cost
+                line_cost = (rec_len * rec_unit).quantize(Decimal("0.000001"))
+                running_cost += line_cost
+
+            rec.unit_cost_per_meter = rec_unit
+            rec.total_cost = line_cost
+            rec.save(update_fields=["unit_cost_per_meter", "total_cost", "updated_at"])
+            affected_stock_ids.add(rec.cloth_stock_id)
+
+        for sid in affected_stock_ids:
+            sync_cloth_stock_clean_total(sid)
 
 
 def sync_cloth_stock_clean_total(cloth_stock_or_id):
@@ -342,26 +643,14 @@ def sync_beam_loading_stock_costs(beam_loading_or_id):
     """
     loading_id = beam_loading_or_id.id if hasattr(beam_loading_or_id, "id") else beam_loading_or_id
     with transaction.atomic():
-        clean_records = list(
+        patch_ids = list(
             CleanClothStock.objects
-            .select_for_update()
-            .select_related("cloth_stock", "cloth_patch__beam_loading__sizing_outcome__yarn_outcome")
             .filter(cloth_patch__beam_loading_id=loading_id)
+            .values_list("cloth_patch_id", flat=True)
+            .distinct()
         )
-        if not clean_records:
-            return
-
-        affected_stock_ids = set()
-        for rec in clean_records:
-            unit_cost = resolve_patch_unit_cost_per_meter(rec.cloth_patch)
-            line_cost = (Decimal(str(rec.total_length or 0)) * unit_cost).quantize(Decimal("0.000001"))
-            rec.unit_cost_per_meter = unit_cost
-            rec.total_cost = line_cost
-            rec.save(update_fields=["unit_cost_per_meter", "total_cost", "updated_at"])
-            affected_stock_ids.add(rec.cloth_stock_id)
-
-        for sid in affected_stock_ids:
-            sync_cloth_stock_clean_total(sid)
+        for pid in patch_ids:
+            sync_patch_clean_stock_costs(pid)
 
 
 def create_clean_cloth_stock(
@@ -401,7 +690,7 @@ def create_clean_cloth_stock(
             cloth_stock=cloth_stock,
         )
 
-        unit_cost = resolve_patch_unit_cost_per_meter(cloth_patch)
+        unit_cost = resolve_patch_clean_unit_cost_per_meter(cloth_patch)
         line_cost = (alloc_dec * unit_cost).quantize(Decimal("0.000001"))
 
         clean_record = CleanClothStock.objects.create(
@@ -416,7 +705,8 @@ def create_clean_cloth_stock(
             updated_by=user,
         )
 
-        sync_cloth_stock_clean_total(cloth_stock)
+        sync_patch_clean_stock_costs(cloth_patch)
+        clean_record.refresh_from_db()
 
         log_activity(
             request=request,
@@ -469,11 +759,7 @@ def update_clean_cloth_stock(
                 exclude_clean_id=clean_rec.id,
             )
             clean_rec.total_length = alloc_dec
-            unit_cost = (
-                Decimal(str(clean_rec.unit_cost_per_meter))
-                if clean_rec.unit_cost_per_meter and Decimal(str(clean_rec.unit_cost_per_meter)) > Decimal("0")
-                else resolve_patch_unit_cost_per_meter(patch)
-            )
+            unit_cost = resolve_patch_clean_unit_cost_per_meter(patch)
             clean_rec.unit_cost_per_meter = unit_cost
             clean_rec.total_cost = (alloc_dec * unit_cost).quantize(Decimal("0.000001"))
             update_fields.extend(["total_length", "unit_cost_per_meter", "total_cost"])
@@ -492,7 +778,8 @@ def update_clean_cloth_stock(
 
         clean_rec.save(update_fields=update_fields)
 
-        sync_cloth_stock_clean_total(clean_rec.cloth_stock)
+        sync_patch_clean_stock_costs(patch)
+        clean_rec.refresh_from_db()
 
         log_activity(
             request=request,
@@ -524,8 +811,11 @@ def delete_clean_cloth_stock(clean_stock_or_id, user=None, request=None):
             raise ValidationError({"detail": f"CleanClothStock #{rec_id} does not exist."})
 
         stock = clean_rec.cloth_stock
+        patch_id = clean_rec.cloth_patch_id
         clean_rec.delete()
         sync_cloth_stock_clean_total(stock)
+        if patch_id:
+            sync_patch_clean_stock_costs(patch_id)
 
         log_activity(
             request=request,
@@ -585,6 +875,9 @@ def create_defected_cloth_stock(
             created_by=user,
             updated_by=user,
         )
+
+        # Merge defected cloth cost into any clean stock allocated from this patch
+        sync_patch_clean_stock_costs(cloth_patch)
 
         log_activity(
             request=request,
@@ -664,6 +957,9 @@ def update_defected_cloth_stock(
 
         defected_rec.save(update_fields=update_fields)
 
+        # Re-sync clean stock costs on this patch if defect length changed
+        sync_patch_clean_stock_costs(patch)
+
         log_activity(
             request=request,
             action="Update Defected Cloth Stock",
@@ -688,7 +984,10 @@ def delete_defected_cloth_stock(defected_stock_or_id, user=None, request=None):
         except DefectedClothStock.DoesNotExist:
             raise ValidationError({"detail": f"DefectedClothStock #{rec_id} does not exist."})
 
+        patch_id = defected_rec.cloth_patch_id
         defected_rec.delete()
+        if patch_id:
+            sync_patch_clean_stock_costs(patch_id)
 
         log_activity(
             request=request,

@@ -177,6 +177,61 @@ class ClothPatch(models.Model):
         help_text="Measured actual cloth length for that patch in meters"
     )
 
+    weft_yarn_rate_per_lb = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Daily rate of weft yarn per lb (Rs./lb) applied at the time of cut patch"
+    )
+
+    weft_weight_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Wazan of weft per meter (lb/m) = ((Pick * Arz) / Knot) * 0.00062 * 2.2046"
+    )
+
+    weft_rate_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Calculated weft rate per meter (Rs./m) = weft_weight_per_meter * weft_yarn_rate_per_lb"
+    )
+
+    weft_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Weft cost added to this cut patch (Rs.) = weft_rate_per_meter * productive_length"
+    )
+
+    lakhai_cost_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Lakhai / drawing cost per meter (Rs./m) applied at the time of cut patch"
+    )
+
+    warping_sizing_cost_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Warping / sizing cost per meter (Rs./m) applied at the time of cut patch"
+    )
+
+    warp_rate_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Warp rate per meter (Rs./m) applied at the time of cut patch"
+    )
+
     remarks = models.TextField(
         blank=True,
         default="",
