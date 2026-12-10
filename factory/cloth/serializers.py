@@ -19,6 +19,8 @@ from .models import (
     ClothStock,
     CleanClothStock,
     DefectedClothStock,
+    ClothOutgoing,
+    ClothOutgoingItem,
 )
 from .services import (
     create_cloth_patch,
@@ -27,6 +29,7 @@ from .services import (
     update_clean_cloth_stock,
     create_defected_cloth_stock,
     update_defected_cloth_stock,
+    create_cloth_outgoing,
     validate_patch_allocation,
     resolve_loading_base_cost_per_meter,
     resolve_patch_base_cost_per_meter,
@@ -237,6 +240,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     warpRatePerMeter = serializers.DecimalField(source="warp_rate_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
     warp_rate_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
 
+    status = serializers.CharField(read_only=True)
+
     cleanAllocatedLength = serializers.DecimalField(source="clean_allocated_length", max_digits=15, decimal_places=6, read_only=True)
     clean_allocated_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
 
@@ -309,6 +314,7 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "warping_sizing_cost_per_meter",
             "warpRatePerMeter",
             "warp_rate_per_meter",
+            "status",
             "cleanAllocatedLength",
             "clean_allocated_length",
             "defectedAllocatedLength",
@@ -336,6 +342,7 @@ class ClothPatchSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "status",
             "setNo",
             "set_no",
             "cleanAllocatedLength",
@@ -961,6 +968,9 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
     totalCost = serializers.DecimalField(source="total_cost", max_digits=18, decimal_places=6, read_only=True)
     total_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
 
+    patchStatus = serializers.CharField(source="cloth_patch.status", read_only=True)
+    patch_status = serializers.CharField(source="cloth_patch.status", read_only=True)
+
     weftYarnRatePerLb = serializers.SerializerMethodField()
     weftRatePerMeter = serializers.SerializerMethodField()
     weftCost = serializers.SerializerMethodField()
@@ -1000,6 +1010,8 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "cloth_patch",
             "patchNumber",
             "patch_number",
+            "patchStatus",
+            "patch_status",
             "patchProductiveLength",
             "patch_productive_length",
             "totalLength",
@@ -1027,6 +1039,8 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "patchStatus",
+            "patch_status",
             "setNo",
             "set_no",
             "clothName",
@@ -1264,6 +1278,9 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
     patchProductiveLength = serializers.SerializerMethodField()
     patch_productive_length = serializers.SerializerMethodField()
 
+    patchStatus = serializers.CharField(source="cloth_patch.status", read_only=True)
+    patch_status = serializers.CharField(source="cloth_patch.status", read_only=True)
+
     defectType = serializers.CharField(source="defect_type")
     defect_type = serializers.CharField(required=False)
 
@@ -1303,6 +1320,8 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
             "cloth_patch",
             "patchNumber",
             "patch_number",
+            "patchStatus",
+            "patch_status",
             "patchProductiveLength",
             "patch_productive_length",
             "defectType",
@@ -1323,6 +1342,8 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "patchStatus",
+            "patch_status",
             "setNo",
             "set_no",
             "clothName",
@@ -1529,6 +1550,282 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
             stock_date=validated_data.get("stock_date"),
             defect_description=validated_data.get("defect_description"),
             remarks=validated_data.get("remarks"),
+            user=user,
+            request=self.context.get("request"),
+        )
+
+
+class ClothOutgoingItemSerializer(serializers.ModelSerializer):
+    thanNumber = serializers.IntegerField(source="than_number", read_only=True)
+    than_number = serializers.IntegerField(read_only=True)
+    clothPatchId = serializers.IntegerField(source="cloth_patch_id", read_only=True)
+    cloth_patch_id = serializers.IntegerField(read_only=True)
+    patchNumber = serializers.CharField(source="patch_number", read_only=True)
+    patch_number = serializers.CharField(read_only=True)
+    setNo = serializers.CharField(source="set_no", read_only=True)
+    set_no = serializers.CharField(read_only=True)
+    loomCode = serializers.CharField(source="loom_code", read_only=True)
+    loom_code = serializers.CharField(read_only=True)
+    beamNumber = serializers.CharField(source="beam_number", read_only=True)
+    beam_number = serializers.CharField(read_only=True)
+    patchDate = serializers.DateField(source="patch_date", read_only=True)
+    patch_date = serializers.DateField(read_only=True)
+    unitCostPerMeter = serializers.DecimalField(source="unit_cost_per_meter", max_digits=18, decimal_places=6, read_only=True)
+    unit_cost_per_meter = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+    totalCost = serializers.DecimalField(source="total_cost", max_digits=18, decimal_places=6, read_only=True)
+    total_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+
+    class Meta:
+        model = ClothOutgoingItem
+        fields = [
+            "id",
+            "thanNumber",
+            "than_number",
+            "clothPatchId",
+            "cloth_patch_id",
+            "patchNumber",
+            "patch_number",
+            "setNo",
+            "set_no",
+            "loomCode",
+            "loom_code",
+            "beamNumber",
+            "beam_number",
+            "patchDate",
+            "patch_date",
+            "meters",
+            "unitCostPerMeter",
+            "unit_cost_per_meter",
+            "totalCost",
+            "total_cost",
+        ]
+
+
+class ClothOutgoingSerializer(serializers.ModelSerializer):
+    """
+    Serializer for ClothOutgoing dispatch documents with nested list of Than (items).
+    Accepts clothName/cloth_name + patchIds/patch_ids + outgoingDate/outgoing_date.
+    """
+    outgoingNumber = serializers.CharField(source="outgoing_number", read_only=True)
+    outgoing_number = serializers.CharField(read_only=True)
+
+    clothName = serializers.SerializerMethodField()
+    cloth_name = serializers.PrimaryKeyRelatedField(
+        queryset=ClothName.objects.all(),
+        required=False,
+    )
+    clothNameId = serializers.IntegerField(source="cloth_name_id", required=False, write_only=True)
+
+    customerDetail = serializers.SerializerMethodField()
+    customerId = serializers.IntegerField(source="customer_id", required=False, allow_null=True, write_only=True)
+
+    outgoingDate = serializers.DateField(source="outgoing_date")
+    outgoing_date = serializers.DateField(required=False)
+
+    noOfPatches = serializers.IntegerField(source="no_of_patches", read_only=True)
+    no_of_patches = serializers.IntegerField(read_only=True)
+
+    totalMeters = serializers.DecimalField(source="total_meters", max_digits=15, decimal_places=6, read_only=True)
+    total_meters = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
+
+    ratePerMeter = serializers.DecimalField(source="rate_per_meter", max_digits=15, decimal_places=6, required=False, allow_null=True)
+    rate_per_meter = serializers.DecimalField(max_digits=15, decimal_places=6, required=False, allow_null=True)
+
+    totalAmount = serializers.DecimalField(source="total_amount", max_digits=18, decimal_places=2, read_only=True)
+    total_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+
+    paymentType = serializers.CharField(source="payment_type", required=False, default="Cash")
+    payment_type = serializers.CharField(required=False, default="Cash")
+    creditDays = serializers.IntegerField(source="credit_days", required=False, allow_null=True)
+    credit_days = serializers.IntegerField(required=False, allow_null=True)
+    dueDate = serializers.DateField(source="due_date", required=False, allow_null=True)
+    due_date = serializers.DateField(required=False, allow_null=True)
+
+    clothSaleId = serializers.IntegerField(source="cloth_sale_id", read_only=True, allow_null=True)
+    cloth_sale_id = serializers.IntegerField(read_only=True, allow_null=True)
+    clothSaleInvoice = serializers.SerializerMethodField()
+
+    paymentMethod = serializers.CharField(required=False, allow_blank=True, write_only=True, default="Cash")
+    bankAccountId = serializers.IntegerField(required=False, allow_null=True, write_only=True)
+    referenceNumber = serializers.CharField(required=False, allow_blank=True, write_only=True, default="")
+
+    vehicleNo = serializers.CharField(source="vehicle_no", required=False, allow_blank=True, default="")
+    vehicle_no = serializers.CharField(required=False, allow_blank=True, default="")
+
+    remarks = serializers.CharField(required=False, allow_blank=True, default="")
+
+    patchIds = serializers.ListField(
+        child=serializers.IntegerField(),
+        write_only=True,
+        required=False,
+    )
+    patch_ids = serializers.ListField(
+        child=serializers.IntegerField(),
+        write_only=True,
+        required=False,
+    )
+
+    items = ClothOutgoingItemSerializer(many=True, read_only=True)
+
+    createdAt = serializers.DateTimeField(source="created_at", read_only=True)
+    created_at = serializers.DateTimeField(read_only=True)
+    createdBy = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ClothOutgoing
+        fields = [
+            "id",
+            "outgoingNumber",
+            "outgoing_number",
+            "clothName",
+            "cloth_name",
+            "clothNameId",
+            "customer",
+            "customerId",
+            "customerDetail",
+            "outgoingDate",
+            "outgoing_date",
+            "noOfPatches",
+            "no_of_patches",
+            "totalMeters",
+            "total_meters",
+            "ratePerMeter",
+            "rate_per_meter",
+            "totalAmount",
+            "total_amount",
+            "paymentType",
+            "payment_type",
+            "creditDays",
+            "credit_days",
+            "dueDate",
+            "due_date",
+            "clothSaleId",
+            "cloth_sale_id",
+            "clothSaleInvoice",
+            "paymentMethod",
+            "bankAccountId",
+            "referenceNumber",
+            "vehicleNo",
+            "vehicle_no",
+            "remarks",
+            "patchIds",
+            "patch_ids",
+            "items",
+            "createdAt",
+            "created_at",
+            "createdBy",
+        ]
+        read_only_fields = [
+            "id",
+            "outgoingNumber",
+            "outgoing_number",
+            "noOfPatches",
+            "no_of_patches",
+            "totalMeters",
+            "total_meters",
+            "totalAmount",
+            "total_amount",
+            "clothSaleId",
+            "cloth_sale_id",
+            "clothSaleInvoice",
+            "items",
+            "createdAt",
+            "created_at",
+            "createdBy",
+        ]
+
+    def get_clothName(self, obj):
+        return _format_cloth_name_summary(obj.cloth_name)
+
+    def get_customerDetail(self, obj):
+        if obj.customer:
+            return {
+                "id": obj.customer.id,
+                "customerName": obj.customer.customer_name,
+                "companyName": getattr(obj.customer, "company_name", "") or "",
+                "phone": getattr(obj.customer, "phone", "") or "",
+            }
+        return None
+
+    def get_createdBy(self, obj):
+        if obj.created_by:
+            return {"id": obj.created_by.id, "username": obj.created_by.username}
+        return None
+
+    def get_clothSaleInvoice(self, obj):
+        return obj.cloth_sale.invoice_number if obj.cloth_sale else ""
+
+    def to_internal_value(self, data):
+        data = data.copy() if hasattr(data, "copy") else dict(data)
+        mapping = {
+            "cloth_name": "clothNameId",
+            "cloth_name_id": "clothNameId",
+            "clothName": "clothNameId",
+            "customer_id": "customerId",
+            "outgoing_date": "outgoingDate",
+            "rate_per_meter": "ratePerMeter",
+            "payment_type": "paymentType",
+            "credit_days": "creditDays",
+            "due_date": "dueDate",
+            "payment_method": "paymentMethod",
+            "bank_account": "bankAccountId",
+            "bank_account_id": "bankAccountId",
+            "reference_number": "referenceNumber",
+            "vehicle_no": "vehicleNo",
+            "patch_ids": "patchIds",
+        }
+        for src, dst in mapping.items():
+            if src in data and dst not in data:
+                data[dst] = data[src]
+
+        if data.get("customerId") in ("", None):
+            data.pop("customerId", None)
+            data.pop("customer", None)
+        if data.get("ratePerMeter") in ("", None):
+            data["ratePerMeter"] = None
+        if data.get("creditDays") in ("", None):
+            data["creditDays"] = None
+        if data.get("dueDate") in ("", None):
+            data["dueDate"] = None
+        if data.get("bankAccountId") in ("", None):
+            data["bankAccountId"] = None
+
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        cn = attrs.get("cloth_name")
+        cn_id = attrs.get("cloth_name_id") or self.initial_data.get("clothNameId") or self.initial_data.get("cloth_name") or self.initial_data.get("cloth_name_id")
+        if not cn and cn_id:
+            try:
+                attrs["cloth_name"] = ClothName.objects.get(id=cn_id)
+            except (ClothName.DoesNotExist, TypeError, ValueError):
+                raise serializers.ValidationError({"clothName": [f"Cloth quality #{cn_id} does not exist."]})
+        elif not cn:
+            raise serializers.ValidationError({"clothName": ["Quality is required."]})
+
+        patch_ids = attrs.get("patchIds") or attrs.get("patch_ids") or self.initial_data.get("patchIds") or self.initial_data.get("patch_ids") or []
+        if not patch_ids:
+            raise serializers.ValidationError({"patchIds": ["Select at least one cloth patch (Than) to dispatch."]})
+        attrs["_resolved_patch_ids"] = patch_ids
+        return attrs
+
+    def create(self, validated_data):
+        user = self.context["request"].user if "request" in self.context and self.context["request"].user.is_authenticated else None
+        cust_val = validated_data.get("customer") or validated_data.get("customer_id")
+        return create_cloth_outgoing(
+            cloth_name_or_id=validated_data["cloth_name"],
+            patch_ids=validated_data["_resolved_patch_ids"],
+            outgoing_date=validated_data["outgoing_date"],
+            customer_or_id=cust_val,
+            rate_per_meter=validated_data.get("rate_per_meter"),
+            payment_type=validated_data.get("payment_type", "Cash"),
+            credit_days=validated_data.get("credit_days"),
+            due_date=validated_data.get("due_date"),
+            payment_method=validated_data.get("paymentMethod", "Cash"),
+            bank_account_or_id=validated_data.get("bankAccountId"),
+            reference_number=validated_data.get("referenceNumber", ""),
+            vehicle_no=validated_data.get("vehicle_no", ""),
+            remarks=validated_data.get("remarks", ""),
             user=user,
             request=self.context.get("request"),
         )

@@ -33,6 +33,7 @@ from .models import (
     ClothStock,
     CleanClothStock,
     DefectedClothStock,
+    ClothOutgoing,
 )
 from .serializers import (
     ClothNameSerializer,
@@ -40,6 +41,7 @@ from .serializers import (
     ClothStockSerializer,
     CleanClothStockSerializer,
     DefectedClothStockSerializer,
+    ClothOutgoingSerializer,
 )
 from .filters import (
     ClothPatchFilter,
@@ -51,6 +53,7 @@ from .services import (
     sync_cloth_stock_clean_total,
     delete_clean_cloth_stock,
     delete_defected_cloth_stock,
+    delete_cloth_outgoing,
 )
 
 
@@ -458,14 +461,9 @@ class ClothStockViewSet(ModelViewSet):
     }
 
     def get_queryset(self):
-        clean_subquery = (
-            CleanClothStock.objects.filter(cloth_stock=OuterRef("pk"))
-            .values("cloth_stock")
-            .annotate(total=Sum("total_length"))
-            .values("total")
-        )
         clean_cnt_subquery = (
             CleanClothStock.objects.filter(cloth_stock=OuterRef("pk"))
+            .exclude(cloth_patch__status=ClothPatch.StatusChoices.SOLD)
             .values("cloth_stock")
             .annotate(cnt=Count("id"))
             .values("cnt")
@@ -554,7 +552,7 @@ class ClothStockViewSet(ModelViewSet):
         date_from = parse_date(request.query_params.get("date_from") or "")
         date_to = parse_date(request.query_params.get("date_to") or "")
 
-        clean_qs = CleanClothStock.objects.all()
+        clean_qs = CleanClothStock.objects.exclude(cloth_patch__status=ClothPatch.StatusChoices.SOLD)
         defected_qs = DefectedClothStock.objects.all()
         if date_from:
             clean_qs = clean_qs.filter(stock_date__gte=date_from)
@@ -784,4 +782,69 @@ class DefectedClothStockViewSet(ModelViewSet):
         return Response({
             "success": True,
             "message": f"Defected cloth stock record #{rec_id} deleted successfully.",
+        }, status=status.HTTP_200_OK)
+
+
+class ClothOutgoingViewSet(ModelViewSet):
+    """
+    API ViewSet for Cloth Outgoing dispatches & printable Than packing receipts:
+      GET    /api/v1/cloth-outgoings/        – list all dispatches
+      POST   /api/v1/cloth-outgoings/        – create dispatch & mark selected patches Sold
+      GET    /api/v1/cloth-outgoings/{id}/   – retrieve dispatch with itemized Thans
+      DELETE /api/v1/cloth-outgoings/{id}/   – delete dispatch & revert patches to In Stock
+    """
+    queryset = (
+        ClothOutgoing.objects
+        .select_related("cloth_name", "customer", "created_by", "updated_by")
+        .prefetch_related("items", "items__cloth_patch")
+        .all()
+    )
+    serializer_class = ClothOutgoingSerializer
+    permission_classes = [IsAuthenticated, HasERPModulePermission]
+    pagination_class = StandardResultsSetPagination
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filterset_fields = ["cloth_name", "customer", "outgoing_date"]
+    search_fields = [
+        "outgoing_number",
+        "cloth_name__name",
+        "customer__customer_name",
+        "vehicle_no",
+        "remarks",
+        "items__patch_number",
+    ]
+    ordering_fields = ["outgoing_date", "outgoing_number", "no_of_patches", "total_meters", "created_at", "id"]
+    ordering = ["-outgoing_date", "-id"]
+
+    permission_map = {
+        "GET": "cloth.view",
+        "POST": "cloth.add",
+        "PUT": "cloth.edit",
+        "PATCH": "cloth.edit",
+        "DELETE": "cloth.delete",
+    }
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+
+        out = ClothOutgoingSerializer(instance, context={"request": request})
+        return Response({
+            "success": True,
+            "message": f"Cloth outgoing '{instance.outgoing_number}' recorded ({instance.no_of_patches} Thans / {instance.total_meters}m marked Sold).",
+            "data": out.data,
+        }, status=status.HTTP_201_CREATED)
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, context={"request": request})
+        return Response({"success": True, "data": serializer.data})
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        out_no = instance.outgoing_number
+        delete_cloth_outgoing(instance, user=request.user, request=request)
+        return Response({
+            "success": True,
+            "message": f"Cloth outgoing '{out_no}' deleted and patches restored to In Stock.",
         }, status=status.HTTP_200_OK)

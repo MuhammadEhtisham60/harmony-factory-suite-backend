@@ -35,6 +35,9 @@ class ClothSaleSerializer(serializers.ModelSerializer):
     amountPaid = _ExactDecimalField(source="amount_paid", read_only=True)
     amountDue = _ExactDecimalField(source="amount_due", read_only=True)
     paymentStatus = serializers.CharField(source="payment_status", read_only=True)
+    paymentType = serializers.CharField(source="payment_type", required=False)
+    creditDays = serializers.IntegerField(source="credit_days", required=False, allow_null=True)
+    dueDate = serializers.DateField(source="due_date", required=False, allow_null=True)
 
     saleDate = serializers.DateField(source="sale_date", required=False, write_only=True)
     sale_date = serializers.DateField(required=False)
@@ -97,6 +100,12 @@ class ClothSaleSerializer(serializers.ModelSerializer):
             "amount_due",
             "paymentStatus",
             "payment_status",
+            "paymentType",
+            "payment_type",
+            "creditDays",
+            "credit_days",
+            "dueDate",
+            "due_date",
             "status",
             "deliveryChallanNo",
             "delivery_challan_no",
@@ -282,6 +291,11 @@ class CustomerLedgerRowSerializer(serializers.Serializer):
     amountPaid = _ExactDecimalField(source="amount_paid", required=False, allow_null=True)
     amountDue = _ExactDecimalField(source="amount_due", required=False, allow_null=True)
     paymentStatus = serializers.CharField(source="payment_status", required=False, allow_blank=True)
+    paymentType = serializers.CharField(source="payment_type", required=False, allow_blank=True)
+    creditDays = serializers.IntegerField(source="credit_days", required=False, allow_null=True)
+    dueDate = serializers.DateField(source="due_date", required=False, allow_null=True)
+    isOverdue = serializers.BooleanField(source="is_overdue", required=False, default=False)
+    outgoingNumber = serializers.CharField(source="outgoing_number", required=False, allow_blank=True)
     deliveryChallanNo = serializers.CharField(source="delivery_challan_no", required=False, allow_blank=True)
     vehicleNo = serializers.CharField(source="vehicle_no", required=False, allow_blank=True)
     driverName = serializers.CharField(source="driver_name", required=False, allow_blank=True)

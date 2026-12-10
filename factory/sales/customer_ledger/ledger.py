@@ -13,6 +13,7 @@ from datetime import date as date_type
 from decimal import Decimal, localcontext
 
 from django.db.models import Sum, Count, Q
+from django.utils import timezone
 from django.utils.dateparse import parse_date
 
 from factory.sales.customer.models import Customer
@@ -41,6 +42,9 @@ CSV_COLUMNS = [
     ("Amount Paid", "amount_paid"),
     ("Amount Due", "amount_due"),
     ("Payment Status", "payment_status"),
+    ("Payment Type", "payment_type"),
+    ("Credit Days", "credit_days"),
+    ("Due Date", "due_date"),
     ("Delivery Challan", "delivery_challan_no"),
     ("Balance Meters", "balance_meters"),
     ("Balance Receivables", "balance_receivables"),
@@ -129,6 +133,11 @@ def _blank_row():
         "amount_paid": ZERO,
         "amount_due": ZERO,
         "payment_status": "",
+        "payment_type": "",
+        "credit_days": None,
+        "due_date": None,
+        "is_overdue": False,
+        "outgoing_number": "",
         "delivery_challan_no": "",
         "vehicle_no": "",
         "driver_name": "",
@@ -148,6 +157,13 @@ def _sale_row(cs):
     amt_paid = _dec(cs.amount_paid)
     amt_due = _dec(cs.amount_due) if cs.amount_due is not None else max(ZERO, tot - amt_paid)
     cloth_title = cs.cloth_name.name if cs.cloth_name else "Woven Cloth"
+    due_dt = getattr(cs, "due_date", None)
+    p_type = getattr(cs, "payment_type", None) or "Credit"
+    c_days = getattr(cs, "credit_days", None)
+    today = timezone.localdate()
+    is_overdue = bool(p_type == "Credit" and due_dt and amt_due > ZERO and due_dt < today)
+    outgoing_obj = getattr(cs, "cloth_outgoing", None)
+    out_num = outgoing_obj.outgoing_number if outgoing_obj else (cs.delivery_challan_no or "")
 
     row.update({
         "id": f"SALE-{cs.id}",
@@ -159,9 +175,10 @@ def _sale_row(cs):
         "customer_id": cs.customer_id,
         "customer_code": cs.customer.customer_code if cs.customer else "",
         "customer_name": cs.customer.customer_name if cs.customer else "",
-        "reference": cs.invoice_number or f"Sale #{cs.id}",
+        "reference": out_num or cs.invoice_number or f"Sale #{cs.id}",
         "cloth_sale_id": cs.id,
         "invoice_number": cs.invoice_number or f"INV-C-{cs.id}",
+        "outgoing_number": out_num,
         "cloth_name_id": cs.cloth_name_id,
         "cloth_quality": cloth_title,
         "quantity_meters": meters,
@@ -170,6 +187,10 @@ def _sale_row(cs):
         "amount_paid": amt_paid,
         "amount_due": amt_due,
         "payment_status": cs.payment_status or "Pending",
+        "payment_type": p_type,
+        "credit_days": c_days,
+        "due_date": due_dt,
+        "is_overdue": is_overdue,
         "delivery_challan_no": cs.delivery_challan_no or "",
         "vehicle_no": cs.vehicle_no or "",
         "driver_name": cs.driver_name or "",
@@ -252,7 +273,7 @@ def build_customer_cloth_ledger(customer, date_from=None, date_to=None, entry_ty
             opening_receivables = opening_sales - opening_paid
 
         # 2. Fetch rows in the active date range
-        sales_qs = ClothSale.objects.filter(customer_id=cust_id).select_related("cloth_name", "customer")
+        sales_qs = ClothSale.objects.filter(customer_id=cust_id).select_related("cloth_name", "customer", "cloth_outgoing")
         payments_qs = ClothCustomerPayment.objects.filter(customer_id=cust_id).select_related("bank_account", "customer", "cloth_sale")
 
         if date_from:

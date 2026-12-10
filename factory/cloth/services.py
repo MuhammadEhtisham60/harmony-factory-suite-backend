@@ -10,6 +10,7 @@ Encapsulates:
 """
 
 import logging
+from datetime import timedelta
 from decimal import Decimal
 from django.db import transaction, IntegrityError
 from django.db.models import Sum
@@ -24,6 +25,8 @@ from .models import (
     ClothStock,
     CleanClothStock,
     DefectedClothStock,
+    ClothOutgoing,
+    ClothOutgoingItem,
 )
 
 logger = logging.getLogger(__name__)
@@ -608,18 +611,23 @@ def sync_patch_clean_stock_costs(cloth_patch_or_id):
 def sync_cloth_stock_clean_total(cloth_stock_or_id):
     """
     Transactionally recalculates ClothStock cumulative totals from all linked
-    CleanClothStock records:
-      - total_length = SUM(clean.total_length)
-      - total_stock_cost = SUM(clean.total_cost)
+    In-Stock CleanClothStock records (excluding Sold / outgoing patches):
+      - total_length = SUM(clean.total_length) where cloth_patch.status != 'Sold'
+      - total_stock_cost = SUM(clean.total_cost) where cloth_patch.status != 'Sold'
       - average_cost_per_meter = total_stock_cost / total_length (0 if total_length <= 0)
-    Never includes defected stock in total_length or total_stock_cost.
+    Never includes defected stock or sold patches in total_length or total_stock_cost.
     """
     stock_id = cloth_stock_or_id.id if hasattr(cloth_stock_or_id, "id") else cloth_stock_or_id
     with transaction.atomic():
         stock = ClothStock.objects.select_for_update().get(id=stock_id)
-        agg = CleanClothStock.objects.filter(cloth_stock=stock).aggregate(
-            total_len=Sum("total_length"),
-            total_cost=Sum("total_cost"),
+        agg = (
+            CleanClothStock.objects
+            .filter(cloth_stock=stock)
+            .exclude(cloth_patch__status=ClothPatch.StatusChoices.SOLD)
+            .aggregate(
+                total_len=Sum("total_length"),
+                total_cost=Sum("total_cost"),
+            )
         )
         clean_sum = agg["total_len"] or Decimal("0.000000")
         cost_sum = agg["total_cost"] or Decimal("0.000000")
@@ -683,6 +691,13 @@ def create_clean_cloth_stock(
             )
         except ClothPatch.DoesNotExist:
             raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
+
+        if cloth_patch.status == ClothPatch.StatusChoices.SOLD:
+            raise ValidationError({
+                "cloth_patch": [
+                    f"ClothPatch '{cloth_patch.patch_number}' is already Sold / dispatched and cannot be added to Clean stock."
+                ]
+            })
 
         alloc_dec = validate_patch_allocation(
             cloth_patch=cloth_patch,
@@ -858,6 +873,20 @@ def create_defected_cloth_stock(
         except ClothPatch.DoesNotExist:
             raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
 
+        if cloth_patch.status == ClothPatch.StatusChoices.SOLD:
+            raise ValidationError({
+                "cloth_patch": [
+                    f"ClothPatch '{cloth_patch.patch_number}' is already Sold / dispatched and cannot be marked Defected."
+                ]
+            })
+
+        if cloth_patch.status == ClothPatch.StatusChoices.SOLD:
+            raise ValidationError({
+                "cloth_patch": [
+                    f"ClothPatch '{cloth_patch.patch_number}' is already Sold / dispatched and cannot be added to Clean stock."
+                ]
+            })
+
         alloc_dec = validate_patch_allocation(
             cloth_patch=cloth_patch,
             new_length=total_length,
@@ -994,6 +1023,318 @@ def delete_defected_cloth_stock(defected_stock_or_id, user=None, request=None):
             action="Delete Defected Cloth Stock",
             description=f"Deleted DefectedClothStock #{rec_id}.",
             module="Factory – Defected Stock",
+            status="Success",
+            user=user,
+        )
+
+
+def create_cloth_outgoing(
+    cloth_name_or_id,
+    patch_ids,
+    outgoing_date,
+    customer_or_id=None,
+    rate_per_meter=None,
+    payment_type=ClothOutgoing.PaymentTypeChoices.CASH,
+    credit_days=None,
+    due_date=None,
+    payment_method="Cash",
+    bank_account_or_id=None,
+    reference_number="",
+    vehicle_no="",
+    remarks="",
+    user=None,
+    request=None,
+):
+    """
+    Atomically creates a ClothOutgoing dispatch from selected ClothPatch rolls (Thans)
+    for a single Cloth Quality, snapshots itemized Than records, marks all selected
+    ClothPatch rows as Sold, syncs ClothStock, and posts to Customer Ledger (ClothSale
+    + optional Cash ClothCustomerPayment with BankAccount credit sync).
+    """
+    if not patch_ids:
+        raise ValidationError({"patch_ids": ["Please select at least one cloth patch to dispatch."]})
+
+    seen_ids = []
+    seen_set = set()
+    for raw_pid in patch_ids:
+        try:
+            pid = int(raw_pid)
+        except (TypeError, ValueError):
+            raise ValidationError({"patch_ids": [f"Invalid patch ID '{raw_pid}'."]})
+        if pid not in seen_set:
+            seen_set.add(pid)
+            seen_ids.append(pid)
+
+    cloth_id = cloth_name_or_id.id if hasattr(cloth_name_or_id, "id") else cloth_name_or_id
+    try:
+        cloth_name_obj = ClothName.objects.get(id=cloth_id)
+    except (ClothName.DoesNotExist, TypeError, ValueError):
+        raise ValidationError({"cloth_name": ["Please select a valid cloth quality."]})
+
+    customer_obj = None
+    if customer_or_id:
+        from factory.sales.customer.models import Customer
+        cust_id = customer_or_id.id if hasattr(customer_or_id, "id") else customer_or_id
+        try:
+            customer_obj = Customer.objects.get(id=cust_id)
+        except (Customer.DoesNotExist, TypeError, ValueError):
+            raise ValidationError({"customer": [f"Customer #{cust_id} does not exist."]})
+
+    raw_pt = str(payment_type or "Cash").strip().lower()
+    if raw_pt == "credit":
+        resolved_payment_type = ClothOutgoing.PaymentTypeChoices.CREDIT
+    elif raw_pt == "cash":
+        resolved_payment_type = ClothOutgoing.PaymentTypeChoices.CASH
+    else:
+        raise ValidationError({"payment_type": ["Payment type must be either 'Cash' or 'Credit'."]})
+
+    resolved_credit_days = None
+    resolved_due_date = outgoing_date
+    if resolved_payment_type == ClothOutgoing.PaymentTypeChoices.CREDIT:
+        if not customer_obj:
+            raise ValidationError({"customer": ["Customer is required when selling on Credit."]})
+        if credit_days in (None, ""):
+            raise ValidationError({"credit_days": ["Credit days (after how many days payment is due) is required for Credit sales."]})
+        try:
+            resolved_credit_days = int(credit_days)
+        except (TypeError, ValueError):
+            raise ValidationError({"credit_days": ["Credit days must be a whole number of days."]})
+        if resolved_credit_days <= 0:
+            raise ValidationError({"credit_days": ["Credit days must be greater than 0."]})
+        if due_date:
+            resolved_due_date = due_date
+        elif outgoing_date:
+            resolved_due_date = outgoing_date + timedelta(days=resolved_credit_days)
+
+    rate_dec = None
+    if rate_per_meter is not None and str(rate_per_meter).strip() != "":
+        try:
+            rate_dec = Decimal(str(rate_per_meter)).quantize(Decimal("0.000001"))
+        except Exception:
+            raise ValidationError({"rate_per_meter": ["Invalid sell price per meter value."]})
+        if rate_dec < Decimal("0"):
+            raise ValidationError({"rate_per_meter": ["Sell price per meter cannot be negative."]})
+
+    if (customer_obj or resolved_payment_type == ClothOutgoing.PaymentTypeChoices.CREDIT) and (
+        rate_dec is None or rate_dec <= Decimal("0")
+    ):
+        raise ValidationError({"rate_per_meter": ["Please enter sell price per meter (> 0) for customer outgoing."]})
+
+    bank_account_obj = None
+    if bank_account_or_id and resolved_payment_type == ClothOutgoing.PaymentTypeChoices.CASH:
+        from factory.bank_account.models import BankAccount
+        ba_id = bank_account_or_id.id if hasattr(bank_account_or_id, "id") else bank_account_or_id
+        try:
+            bank_account_obj = BankAccount.objects.get(id=ba_id)
+        except (BankAccount.DoesNotExist, TypeError, ValueError):
+            raise ValidationError({"bank_account": [f"Bank Account #{ba_id} does not exist."]})
+
+    with transaction.atomic():
+        patches_qs = (
+            ClothPatch.objects
+            .select_for_update()
+            .select_related("cloth_name", "loom", "beam", "beam_loading__sizing_outcome")
+            .filter(id__in=seen_ids)
+        )
+        patches_by_id = {p.id: p for p in patches_qs}
+        missing_ids = [pid for pid in seen_ids if pid not in patches_by_id]
+        if missing_ids:
+            raise ValidationError({"patch_ids": [f"Cloth patches not found: {missing_ids}"]})
+
+        ordered_patches = [patches_by_id[pid] for pid in seen_ids]
+
+        already_sold = [p.patch_number for p in ordered_patches if p.status == ClothPatch.StatusChoices.SOLD]
+        if already_sold:
+            raise ValidationError({
+                "patch_ids": [
+                    f"Patch(es) already marked Sold and cannot be dispatched again: {', '.join(already_sold)}."
+                ]
+            })
+
+        wrong_quality = [p.patch_number for p in ordered_patches if p.cloth_name_id != cloth_name_obj.id]
+        if wrong_quality:
+            raise ValidationError({
+                "patch_ids": [
+                    f"Patch(es) do not belong to quality '{cloth_name_obj.name}': {', '.join(wrong_quality)}."
+                ]
+            })
+
+        item_rows = []
+        total_meters = Decimal("0.000000")
+        for idx, p in enumerate(ordered_patches, start=1):
+            productive = Decimal(str(p.productive_length or 0))
+            defected = Decimal(str(p.defected_allocated_length or 0))
+            usable_meters = max(Decimal("0.000000"), (productive - defected).quantize(Decimal("0.000000")))
+            if usable_meters <= Decimal("0.000000"):
+                raise ValidationError({
+                    "patch_ids": [
+                        f"Patch '{p.patch_number}' has 0 usable meters remaining (100% defected) and cannot be dispatched."
+                    ]
+                })
+            unit_cost = resolve_patch_clean_unit_cost_per_meter(p)
+            line_cost = (productive * resolve_patch_unit_cost_per_meter(p)).quantize(Decimal("0.000000"))
+            total_meters += usable_meters
+            set_no = ""
+            if p.beam_loading and p.beam_loading.sizing_outcome:
+                set_no = p.beam_loading.sizing_outcome.set_no or ""
+            item_rows.append({
+                "cloth_patch": p,
+                "than_number": idx,
+                "patch_number": p.patch_number,
+                "set_no": set_no,
+                "loom_code": p.loom.loom_code if p.loom else "",
+                "beam_number": p.beam.beam_number if p.beam else "",
+                "patch_date": p.patch_date,
+                "meters": usable_meters,
+                "unit_cost_per_meter": unit_cost,
+                "total_cost": line_cost,
+            })
+
+        total_amount = (
+            (total_meters * rate_dec).quantize(Decimal("0.01"))
+            if rate_dec is not None and rate_dec > Decimal("0")
+            else Decimal("0.00")
+        )
+
+        outgoing = ClothOutgoing.objects.create(
+            cloth_name=cloth_name_obj,
+            customer=customer_obj,
+            outgoing_date=outgoing_date,
+            no_of_patches=len(item_rows),
+            total_meters=total_meters.quantize(Decimal("0.000000")),
+            rate_per_meter=rate_dec,
+            total_amount=total_amount,
+            payment_type=resolved_payment_type,
+            credit_days=resolved_credit_days,
+            due_date=resolved_due_date,
+            vehicle_no=(vehicle_no or "").strip(),
+            remarks=(remarks or "").strip(),
+            created_by=user,
+            updated_by=user,
+        )
+
+        # Sync to Customer Ledger (ClothSale + immediate ClothCustomerPayment if Cash)
+        if customer_obj and rate_dec is not None and total_amount > Decimal("0.00"):
+            from factory.sales.customer_ledger.models import ClothSale, ClothCustomerPayment
+
+            sale = ClothSale.objects.create(
+                customer=customer_obj,
+                cloth_name=cloth_name_obj,
+                sale_date=outgoing_date,
+                quantity_meters=total_meters.quantize(Decimal("0.0001")),
+                rate_per_meter=rate_dec.quantize(Decimal("0.0001")),
+                total_amount=total_amount,
+                payment_type=resolved_payment_type,
+                credit_days=resolved_credit_days,
+                due_date=resolved_due_date,
+                status=ClothSale.StatusChoices.DISPATCHED,
+                delivery_challan_no=outgoing.outgoing_number,
+                vehicle_no=outgoing.vehicle_no,
+                notes=outgoing.remarks or f"Cloth Outgoing {outgoing.outgoing_number} ({outgoing.no_of_patches} Thans)",
+                deduct_from_stock=False,
+                created_by=user,
+                updated_by=user,
+            )
+            outgoing.cloth_sale = sale
+            outgoing.save(update_fields=["cloth_sale"])
+
+            if resolved_payment_type == ClothOutgoing.PaymentTypeChoices.CASH:
+                pm = (payment_method or ClothCustomerPayment.PaymentMethod.CASH).strip()
+                valid_pms = dict(ClothCustomerPayment.PaymentMethod.choices)
+                if pm not in valid_pms:
+                    pm = ClothCustomerPayment.PaymentMethod.CASH
+                ClothCustomerPayment.objects.create(
+                    customer=customer_obj,
+                    cloth_sale=sale,
+                    bank_account=bank_account_obj,
+                    amount=total_amount,
+                    payment_date=outgoing_date,
+                    payment_method=pm,
+                    reference_number=(reference_number or "").strip() or outgoing.outgoing_number,
+                    cheque_status=ClothCustomerPayment.ChequeStatus.APPROVED,
+                    notes=f"Cash payment for Cloth Outgoing {outgoing.outgoing_number}",
+                    created_by=user,
+                )
+
+        for row in item_rows:
+            ClothOutgoingItem.objects.create(outgoing=outgoing, **row)
+            p = row["cloth_patch"]
+            p.status = ClothPatch.StatusChoices.SOLD
+            p.updated_by = user
+            p.save(update_fields=["status", "updated_by", "updated_at"])
+
+        # Minus sold CleanClothStock meters & cost from consolidated ClothStock
+        affected_stock_ids = set(
+            ClothStock.objects.filter(cloth_name=cloth_name_obj).values_list("id", flat=True)
+        )
+        affected_stock_ids.update(
+            CleanClothStock.objects.filter(cloth_patch_id__in=seen_ids).values_list("cloth_stock_id", flat=True)
+        )
+        for sid in affected_stock_ids:
+            sync_cloth_stock_clean_total(sid)
+
+        log_activity(
+            request=request,
+            action="Create Cloth Outgoing",
+            description=(
+                f"Dispatched Cloth Outgoing {outgoing.outgoing_number}: "
+                f"{outgoing.no_of_patches} patches / {outgoing.total_meters}m ({cloth_name_obj.name})."
+            ),
+            module="Factory – Cloth Outgoing",
+            status="Success",
+            user=user,
+        )
+
+        return outgoing
+
+
+def delete_cloth_outgoing(outgoing_or_id, user=None, request=None):
+    """
+    Atomically deletes a ClothOutgoing dispatch and reverts linked ClothPatch statuses
+    back to In Stock.
+    """
+    out_id = outgoing_or_id.id if hasattr(outgoing_or_id, "id") else outgoing_or_id
+    with transaction.atomic():
+        try:
+            outgoing = ClothOutgoing.objects.select_for_update().get(id=out_id)
+        except ClothOutgoing.DoesNotExist:
+            raise ValidationError({"detail": f"ClothOutgoing #{out_id} does not exist."})
+
+        patch_ids = list(outgoing.items.values_list("cloth_patch_id", flat=True))
+        cloth_name_id = outgoing.cloth_name_id
+        if patch_ids:
+            patches = list(ClothPatch.objects.select_for_update().filter(id__in=patch_ids))
+            for p in patches:
+                p.status = ClothPatch.StatusChoices.IN_STOCK
+                p.updated_by = user
+                p.save(update_fields=["status", "updated_by", "updated_at"])
+
+        affected_stock_ids = set(
+            ClothStock.objects.filter(cloth_name_id=cloth_name_id).values_list("id", flat=True)
+        )
+        if patch_ids:
+            affected_stock_ids.update(
+                CleanClothStock.objects.filter(cloth_patch_id__in=patch_ids).values_list("cloth_stock_id", flat=True)
+            )
+        for sid in affected_stock_ids:
+            sync_cloth_stock_clean_total(sid)
+
+        if outgoing.cloth_sale_id:
+            sale = outgoing.cloth_sale
+            outgoing.cloth_sale = None
+            outgoing.save(update_fields=["cloth_sale"])
+            for pay in list(sale.payments.all()):
+                pay.delete()
+            sale.delete()
+
+        out_no = outgoing.outgoing_number
+        outgoing.delete()
+
+        log_activity(
+            request=request,
+            action="Delete Cloth Outgoing",
+            description=f"Cancelled/deleted Cloth Outgoing {out_no} and restored {len(patch_ids)} patches to In Stock.",
+            module="Factory – Cloth Outgoing",
             status="Success",
             user=user,
         )

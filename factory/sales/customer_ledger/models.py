@@ -1,6 +1,7 @@
 """
 Models for Cloth Sales and Customer Payments (Cloth Customer Ledger).
 """
+from datetime import timedelta
 from decimal import Decimal
 from django.db import models
 from django.conf import settings
@@ -12,6 +13,10 @@ class ClothSale(models.Model):
     Records cloth fabric dispatched / sold to a customer.
     Creates an accounts-receivable (debit) entry on the customer's ledger.
     """
+    class PaymentTypeChoices(models.TextChoices):
+        CASH = "Cash", "Cash"
+        CREDIT = "Credit", "Credit"
+
     class StatusChoices(models.TextChoices):
         DELIVERED = "Delivered", "Delivered"
         DISPATCHED = "Dispatched", "Dispatched"
@@ -89,6 +94,27 @@ class ClothSale(models.Model):
         choices=PaymentStatusChoices.choices,
         default=PaymentStatusChoices.PENDING,
         db_index=True
+    )
+
+    payment_type = models.CharField(
+        max_length=20,
+        choices=PaymentTypeChoices.choices,
+        default=PaymentTypeChoices.CREDIT,
+        db_index=True,
+        help_text="Sale terms: Cash or Credit"
+    )
+
+    credit_days = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Number of credit days before payment is due (when Payment Type is Credit)"
+    )
+
+    due_date = models.DateField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Expected payment due date calculated from sale_date + credit_days"
     )
 
     status = models.CharField(
@@ -185,6 +211,13 @@ class ClothSale(models.Model):
 
         if self.amount_paid is None:
             self.amount_paid = Decimal("0.00")
+
+        if self.payment_type == self.PaymentTypeChoices.CREDIT and self.credit_days and not self.due_date and self.sale_date:
+            self.due_date = self.sale_date + timedelta(days=int(self.credit_days))
+        elif self.payment_type == self.PaymentTypeChoices.CASH:
+            self.credit_days = None
+            if not self.due_date:
+                self.due_date = self.sale_date
 
         self.amount_due = max(Decimal("0.00"), self.total_amount - self.amount_paid)
 

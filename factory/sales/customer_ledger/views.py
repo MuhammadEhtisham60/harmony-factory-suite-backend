@@ -53,7 +53,7 @@ from .serializers import (
 
 class CustomerClothLedgerViewSet(ViewSet):
     permission_classes = [IsAuthenticated, HasERPModulePermission]
-    required_permission = ["customers.view", "sale.view"]
+    required_permission = ["customers.view", "sale.view", "cloth.view"]
 
     @staticmethod
     def _parse_date(params, key):

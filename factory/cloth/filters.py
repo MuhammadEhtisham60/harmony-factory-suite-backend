@@ -38,6 +38,8 @@ class ClothPatchFilter(filters.FilterSet):
     date_from = filters.DateFilter(field_name="patch_date", lookup_expr="gte")
     date_to = filters.DateFilter(field_name="patch_date", lookup_expr="lte")
 
+    status = filters.CharFilter(field_name="status", lookup_expr="iexact")
+
     class Meta:
         model = ClothPatch
         fields = [
@@ -51,6 +53,7 @@ class ClothPatchFilter(filters.FilterSet):
             "beam_loading",
             "beam_loading_id",
             "patch_date",
+            "status",
         ]
 
 

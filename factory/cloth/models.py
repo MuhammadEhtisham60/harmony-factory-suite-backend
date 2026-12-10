@@ -14,6 +14,7 @@ from django.db import models
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Sum
+from django.utils import timezone
 
 
 class ClothName(models.Model):
@@ -128,6 +129,10 @@ class ClothPatch(models.Model):
     Bound to the exact BeamLoading production cycle, Beam, and Loom.
     Preserved permanently as historical production record.
     """
+    class StatusChoices(models.TextChoices):
+        IN_STOCK = "In Stock", "In Stock"
+        SOLD = "Sold", "Sold"
+
     loom = models.ForeignKey(
         "factory.Loom",
         on_delete=models.PROTECT,
@@ -230,6 +235,14 @@ class ClothPatch(models.Model):
         null=True,
         blank=True,
         help_text="Warp rate per meter (Rs./m) applied at the time of cut patch"
+    )
+
+    status = models.CharField(
+        max_length=30,
+        choices=StatusChoices.choices,
+        default=StatusChoices.IN_STOCK,
+        db_index=True,
+        help_text="Dispatch/sale status of this cloth patch (In Stock vs Sold)"
     )
 
     remarks = models.TextField(
@@ -517,4 +530,246 @@ class DefectedClothStock(models.Model):
     def __str__(self):
         patch_no = self.cloth_patch.patch_number if self.cloth_patch else "N/A"
         return f"Defect #{self.id} ({self.defect_type}) for Patch {patch_no} ({self.total_length}m)"
+
+
+class ClothOutgoing(models.Model):
+    """
+    Records an outgoing cloth dispatch / sale gate pass for a specific Cloth Quality,
+    linking one or more ClothPatch rolls (Thans) and marking each selected patch as Sold.
+    """
+    class PaymentTypeChoices(models.TextChoices):
+        CASH = "Cash", "Cash"
+        CREDIT = "Credit", "Credit"
+
+    outgoing_number = models.CharField(
+        max_length=60,
+        unique=True,
+        blank=True,
+        db_index=True,
+        help_text="Unique outgoing dispatch / receipt identifier (e.g. OUT-2026-0001)"
+    )
+
+    cloth_name = models.ForeignKey(
+        ClothName,
+        on_delete=models.PROTECT,
+        related_name="cloth_outgoings",
+        help_text="Cloth quality / fabric specification dispatched"
+    )
+
+    customer = models.ForeignKey(
+        "factory.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cloth_outgoings",
+        help_text="Optional buyer / customer receiving the cloth dispatch"
+    )
+
+    outgoing_date = models.DateField(
+        default=timezone.localdate,
+        db_index=True,
+        help_text="Date of cloth dispatch"
+    )
+
+    no_of_patches = models.PositiveIntegerField(
+        default=0,
+        help_text="Number of cloth patches / thans included in this dispatch"
+    )
+
+    total_meters = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total meters of cloth dispatched across selected patches"
+    )
+
+    rate_per_meter = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Optional sale rate per meter (Rs./m)"
+    )
+
+    total_amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        help_text="Total outgoing sale value (Rs.) = total_meters * rate_per_meter"
+    )
+
+    payment_type = models.CharField(
+        max_length=20,
+        choices=PaymentTypeChoices.choices,
+        default=PaymentTypeChoices.CASH,
+        db_index=True,
+        help_text="Sale payment mode: Cash or Credit"
+    )
+
+    credit_days = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Credit period in days after which payment is due (when sold on Credit)"
+    )
+
+    due_date = models.DateField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Payment due date for Credit dispatches (outgoing_date + credit_days)"
+    )
+
+    cloth_sale = models.OneToOneField(
+        "factory.ClothSale",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cloth_outgoing",
+        help_text="Linked ClothSale ledger entry posted to Customer Ledger"
+    )
+
+    vehicle_no = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Optional transport vehicle / bilty reference"
+    )
+
+    remarks = models.TextField(
+        blank=True,
+        default="",
+        help_text="Dispatch notes or gate pass remarks"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_cloth_outgoings"
+    )
+
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_cloth_outgoings"
+    )
+
+    class Meta:
+        ordering = ["-outgoing_date", "-id"]
+        verbose_name = "Cloth Outgoing"
+        verbose_name_plural = "Cloth Outgoings"
+        indexes = [
+            models.Index(fields=["cloth_name", "outgoing_date"], name="factory_co_cn_date_idx"),
+            models.Index(fields=["outgoing_number"], name="factory_co_out_no_idx"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.outgoing_number:
+            year = timezone.localdate().year
+            last_obj = ClothOutgoing.objects.order_by("-id").first()
+            next_id = (last_obj.id + 1) if last_obj else 1
+            candidate = f"OUT-{year}-{next_id:04d}"
+            while ClothOutgoing.objects.filter(outgoing_number=candidate).exists():
+                next_id += 1
+                candidate = f"OUT-{year}-{next_id:04d}"
+            self.outgoing_number = candidate
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        q_name = self.cloth_name.name if self.cloth_name else "Cloth"
+        return f"{self.outgoing_number} - {q_name} ({self.no_of_patches} Patches / {self.total_meters}m)"
+
+
+class ClothOutgoingItem(models.Model):
+    """
+    Individual ClothPatch / Than line item included in a ClothOutgoing receipt.
+    Preserves a full snapshot for printing the Than List receipt.
+    """
+    outgoing = models.ForeignKey(
+        ClothOutgoing,
+        on_delete=models.CASCADE,
+        related_name="items",
+        help_text="Parent cloth outgoing dispatch"
+    )
+
+    cloth_patch = models.ForeignKey(
+        ClothPatch,
+        on_delete=models.PROTECT,
+        related_name="outgoing_items",
+        help_text="Sold / dispatched cloth patch"
+    )
+
+    than_number = models.PositiveIntegerField(
+        default=1,
+        help_text="Sequential Than number in this dispatch list"
+    )
+
+    patch_number = models.CharField(
+        max_length=100,
+        help_text="Snapshot of patch identifier"
+    )
+
+    set_no = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Snapshot of sizing set number"
+    )
+
+    loom_code = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        help_text="Snapshot of loom code"
+    )
+
+    beam_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Snapshot of warp beam number"
+    )
+
+    patch_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Original cut patch date"
+    )
+
+    meters = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        help_text="Meters dispatched for this Than"
+    )
+
+    unit_cost_per_meter = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Effective clean cost per meter at dispatch time"
+    )
+
+    total_cost = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Effective cost contribution for this Than"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["than_number", "id"]
+        verbose_name = "Cloth Outgoing Item"
+        verbose_name_plural = "Cloth Outgoing Items"
+        unique_together = [("outgoing", "cloth_patch")]
+
+    def __str__(self):
+        return f"Than #{self.than_number} - {self.patch_number} ({self.meters}m)"
 
