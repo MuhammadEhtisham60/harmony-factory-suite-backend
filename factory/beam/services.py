@@ -555,7 +555,7 @@ def dismount_beam_loading(
         # Calculate actual length from ClothPatch
         from factory.cloth.models import ClothPatch
         patch_sum = (
-            ClothPatch.objects.filter(beam_loading=loading)
+            ClothPatch.objects.filter(beam_loading=loading, parent_patch__isnull=True)
             .aggregate(s=Sum("productive_length"))["s"]
         )
         if patch_sum is not None:

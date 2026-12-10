@@ -121,7 +121,7 @@ class LoomListSerializer(serializers.ModelSerializer):
             return obj._cached_produced_meters
         # Sum over prefetched relations in Python (no extra aggregate queries).
         patch_total = (
-            sum((p.productive_length or 0) for p in loading.cloth_patches.all())
+            sum((p.productive_length or 0) for p in loading.cloth_patches.all() if p.parent_patch_id is None)
             if hasattr(loading, "cloth_patches")
             else 0
         )
@@ -280,7 +280,7 @@ class LoomDetailSerializer(serializers.ModelSerializer):
             return obj._cached_produced_meters
         # Sum over prefetched relations in Python (no extra aggregate queries).
         patch_total = (
-            sum((p.productive_length or 0) for p in loading.cloth_patches.all())
+            sum((p.productive_length or 0) for p in loading.cloth_patches.all() if p.parent_patch_id is None)
             if hasattr(loading, "cloth_patches")
             else 0
         )

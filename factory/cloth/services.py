@@ -14,6 +14,7 @@ from datetime import timedelta
 from decimal import Decimal
 from django.db import transaction, IntegrityError
 from django.db.models import Sum
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from factory.beam.models import Beam, BeamLoading
@@ -22,6 +23,7 @@ from audit_logs.utils import log_activity
 from .models import (
     ClothName,
     ClothPatch,
+    ClothPatchSample,
     ClothStock,
     CleanClothStock,
     DefectedClothStock,
@@ -402,7 +404,9 @@ def validate_patch_allocation(
         defected_qs = defected_qs.exclude(id=exclude_defected_id)
     current_defected = defected_qs.aggregate(s=Sum("total_length"))["s"] or Decimal("0.000000")
 
-    already_classified = current_clean + current_defected
+    current_sampled = max(Decimal("0.000000"), Decimal(str(getattr(cloth_patch, "sample_length", None) or 0)))
+
+    already_classified = current_clean + current_defected + current_sampled
     proposed_total = already_classified + alloc_dec
 
     if proposed_total > cloth_patch.productive_length:
@@ -413,7 +417,7 @@ def validate_patch_allocation(
             "total_length": [
                 f"Proposed allocation of {alloc_dec}m exceeds available patch productive length. "
                 f"Patch productive length: {cloth_patch.productive_length}m. "
-                f"Already classified: {already_classified}m (Clean: {current_clean}m, Defected: {current_defected}m). "
+                f"Already classified: {already_classified}m (Clean: {current_clean}m, Defected: {current_defected}m, Sample: {current_sampled}m). "
                 f"Remaining unallocated: {remaining}m."
             ]
         })
@@ -497,10 +501,16 @@ def resolve_patch_base_cost_per_meter(cloth_patch):
 def resolve_patch_unit_cost_per_meter(cloth_patch):
     """
     Resolve the authoritative cost per meter (Rs./m) for a ClothPatch:
-      Unit Cost / m = Lakhai / m + Warping/Sizing Cost / m + Warp Rate / m + Weft Rate / m
+      If total_cost_override is set (from a split), returns total_cost_override / productive_length.
+      Otherwise: Lakhai / m + Warping/Sizing Cost / m + Warp Rate / m + Weft Rate / m
     Falls back to legacy BeamLoading.cost_per_meter / BeamLoading.weft_rate_per_meter when
     neither per-meter base fields nor patch.weft_rate_per_meter are set.
     """
+    cost_override = getattr(cloth_patch, "total_cost_override", None)
+    productive = Decimal(str(getattr(cloth_patch, "productive_length", None) or 0))
+    if cost_override is not None and productive > Decimal("0"):
+        return (Decimal(str(cost_override)) / productive).quantize(Decimal("0.000001"))
+
     loading = getattr(cloth_patch, "beam_loading", None)
     patch_weft_rpm = Decimal(str(getattr(cloth_patch, "weft_rate_per_meter", None) or 0))
     if patch_weft_rpm < Decimal("0"):
@@ -531,21 +541,33 @@ def resolve_patch_unit_cost_per_meter(cloth_patch):
     return base_cpm
 
 
+def resolve_patch_full_cost(cloth_patch):
+    """
+    Resolve the total original production cost (Rs.) carried by a ClothPatch.
+    Honors total_cost_override for split child patches so divided costs sum cleanly.
+    """
+    cost_override = getattr(cloth_patch, "total_cost_override", None)
+    if cost_override is not None:
+        return Decimal(str(cost_override)).quantize(Decimal("0.000001"))
+    productive = Decimal(str(getattr(cloth_patch, "productive_length", None) or 0))
+    unit_cost = resolve_patch_unit_cost_per_meter(cloth_patch)
+    return (productive * unit_cost).quantize(Decimal("0.000001"))
+
+
 def resolve_patch_clean_unit_cost_per_meter(cloth_patch):
     """
     Effective unit cost per meter (Rs./m) for the clean/usable cloth of a ClothPatch.
-    Merges any defected cloth cost into the usable clean meters so that 0 cost stays
-    on defected cloth and full patch production cost stays on clean cloth:
-      effective_clean_unit_cost = (productive_length * patch_unit_cost) / (productive_length - defected_length)
+    Merges defected and sample cloth cost into the remaining usable meters so 0 cost
+    stays on defected/sampled cloth and full patch production cost is borne by clean cloth:
+      effective_clean_unit_cost = full_patch_cost / (productive_length - defected_length - sample_length)
     """
     base_unit_cost = resolve_patch_unit_cost_per_meter(cloth_patch)
     productive = Decimal(str(getattr(cloth_patch, "productive_length", None) or 0))
-    defected = Decimal(str(getattr(cloth_patch, "defected_allocated_length", None) or 0))
-    if defected < Decimal("0"):
-        defected = Decimal("0")
-    usable = productive - defected
-    if defected > Decimal("0") and productive > Decimal("0") and usable > Decimal("0"):
-        full_cost = productive * base_unit_cost
+    defected = max(Decimal("0"), Decimal(str(getattr(cloth_patch, "defected_allocated_length", None) or 0)))
+    sampled = max(Decimal("0"), Decimal(str(getattr(cloth_patch, "sample_length", None) or 0)))
+    usable = productive - defected - sampled
+    if (defected > Decimal("0") or sampled > Decimal("0")) and productive > Decimal("0") and usable > Decimal("0"):
+        full_cost = resolve_patch_full_cost(cloth_patch)
         return (full_cost / usable).quantize(Decimal("0.000001"))
     return base_unit_cost
 
@@ -553,8 +575,8 @@ def resolve_patch_clean_unit_cost_per_meter(cloth_patch):
 def sync_patch_clean_stock_costs(cloth_patch_or_id):
     """
     Transactionally resynchronizes all CleanClothStock rows linked to a ClothPatch
-    so the full patch production cost (including defected meters' cost) is absorbed
-    into its clean cloth stock, then resynchronizes affected ClothStock masters.
+    so the full patch production cost (including defected and sample meters' cost)
+    is absorbed into its clean cloth stock, then resynchronizes affected ClothStock masters.
     """
     patch_id = cloth_patch_or_id.id if hasattr(cloth_patch_or_id, "id") else cloth_patch_or_id
     with transaction.atomic():
@@ -573,13 +595,11 @@ def sync_patch_clean_stock_costs(cloth_patch_or_id):
         if not clean_records:
             return
 
-        base_unit_cost = resolve_patch_unit_cost_per_meter(patch)
         productive = Decimal(str(patch.productive_length or 0))
-        defected = Decimal(str(patch.defected_allocated_length or 0))
-        if defected < Decimal("0"):
-            defected = Decimal("0")
-        usable = max(Decimal("0"), productive - defected)
-        full_patch_cost = (productive * base_unit_cost).quantize(Decimal("0.000001"))
+        defected = max(Decimal("0"), Decimal(str(patch.defected_allocated_length or 0)))
+        sampled = max(Decimal("0"), Decimal(str(patch.sample_length or 0)))
+        usable = max(Decimal("0"), productive - defected - sampled)
+        full_patch_cost = resolve_patch_full_cost(patch)
         clean_unit_cost = resolve_patch_clean_unit_cost_per_meter(patch)
 
         total_clean_alloc = sum(Decimal(str(r.total_length or 0)) for r in clean_records)
@@ -611,11 +631,11 @@ def sync_patch_clean_stock_costs(cloth_patch_or_id):
 def sync_cloth_stock_clean_total(cloth_stock_or_id):
     """
     Transactionally recalculates ClothStock cumulative totals from all linked
-    In-Stock CleanClothStock records (excluding Sold / outgoing patches):
-      - total_length = SUM(clean.total_length) where cloth_patch.status != 'Sold'
-      - total_stock_cost = SUM(clean.total_cost) where cloth_patch.status != 'Sold'
+    In-Stock CleanClothStock records (excluding Sold / Split patches):
+      - total_length = SUM(clean.total_length) where cloth_patch.status not in ('Sold', 'Split')
+      - total_stock_cost = SUM(clean.total_cost) where cloth_patch.status not in ('Sold', 'Split')
       - average_cost_per_meter = total_stock_cost / total_length (0 if total_length <= 0)
-    Never includes defected stock or sold patches in total_length or total_stock_cost.
+    Never includes defected, split, or sold patches in total_length or total_stock_cost.
     """
     stock_id = cloth_stock_or_id.id if hasattr(cloth_stock_or_id, "id") else cloth_stock_or_id
     with transaction.atomic():
@@ -623,7 +643,12 @@ def sync_cloth_stock_clean_total(cloth_stock_or_id):
         agg = (
             CleanClothStock.objects
             .filter(cloth_stock=stock)
-            .exclude(cloth_patch__status=ClothPatch.StatusChoices.SOLD)
+            .exclude(
+                cloth_patch__status__in=[
+                    ClothPatch.StatusChoices.SOLD,
+                    ClothPatch.StatusChoices.SPLIT,
+                ]
+            )
             .aggregate(
                 total_len=Sum("total_length"),
                 total_cost=Sum("total_cost"),
@@ -692,10 +717,10 @@ def create_clean_cloth_stock(
         except ClothPatch.DoesNotExist:
             raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
 
-        if cloth_patch.status == ClothPatch.StatusChoices.SOLD:
+        if cloth_patch.status in [ClothPatch.StatusChoices.SOLD, ClothPatch.StatusChoices.SPLIT]:
             raise ValidationError({
                 "cloth_patch": [
-                    f"ClothPatch '{cloth_patch.patch_number}' is already Sold / dispatched and cannot be added to Clean stock."
+                    f"ClothPatch '{cloth_patch.patch_number}' is '{cloth_patch.status}' and cannot be added to Clean stock."
                 ]
             })
 
@@ -873,17 +898,10 @@ def create_defected_cloth_stock(
         except ClothPatch.DoesNotExist:
             raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
 
-        if cloth_patch.status == ClothPatch.StatusChoices.SOLD:
+        if cloth_patch.status in [ClothPatch.StatusChoices.SOLD, ClothPatch.StatusChoices.SPLIT]:
             raise ValidationError({
                 "cloth_patch": [
-                    f"ClothPatch '{cloth_patch.patch_number}' is already Sold / dispatched and cannot be marked Defected."
-                ]
-            })
-
-        if cloth_patch.status == ClothPatch.StatusChoices.SOLD:
-            raise ValidationError({
-                "cloth_patch": [
-                    f"ClothPatch '{cloth_patch.patch_number}' is already Sold / dispatched and cannot be added to Clean stock."
+                    f"ClothPatch '{cloth_patch.patch_number}' is '{cloth_patch.status}' and cannot be marked Defected."
                 ]
             })
 
@@ -1143,11 +1161,15 @@ def create_cloth_outgoing(
 
         ordered_patches = [patches_by_id[pid] for pid in seen_ids]
 
-        already_sold = [p.patch_number for p in ordered_patches if p.status == ClothPatch.StatusChoices.SOLD]
+        already_sold = [
+            p.patch_number
+            for p in ordered_patches
+            if p.status in [ClothPatch.StatusChoices.SOLD, ClothPatch.StatusChoices.SPLIT]
+        ]
         if already_sold:
             raise ValidationError({
                 "patch_ids": [
-                    f"Patch(es) already marked Sold and cannot be dispatched again: {', '.join(already_sold)}."
+                    f"Patch(es) are already Sold or Split and cannot be dispatched: {', '.join(already_sold)}."
                 ]
             })
 
@@ -1163,16 +1185,20 @@ def create_cloth_outgoing(
         total_meters = Decimal("0.000000")
         for idx, p in enumerate(ordered_patches, start=1):
             productive = Decimal(str(p.productive_length or 0))
-            defected = Decimal(str(p.defected_allocated_length or 0))
-            usable_meters = max(Decimal("0.000000"), (productive - defected).quantize(Decimal("0.000000")))
+            defected = max(Decimal("0"), Decimal(str(p.defected_allocated_length or 0)))
+            sampled = max(Decimal("0"), Decimal(str(p.sample_length or 0)))
+            usable_meters = max(
+                Decimal("0.000000"),
+                (productive - defected - sampled).quantize(Decimal("0.000000")),
+            )
             if usable_meters <= Decimal("0.000000"):
                 raise ValidationError({
                     "patch_ids": [
-                        f"Patch '{p.patch_number}' has 0 usable meters remaining (100% defected) and cannot be dispatched."
+                        f"Patch '{p.patch_number}' has 0 usable meters remaining and cannot be dispatched."
                     ]
                 })
             unit_cost = resolve_patch_clean_unit_cost_per_meter(p)
-            line_cost = (productive * resolve_patch_unit_cost_per_meter(p)).quantize(Decimal("0.000000"))
+            line_cost = resolve_patch_full_cost(p)
             total_meters += usable_meters
             set_no = ""
             if p.beam_loading and p.beam_loading.sizing_outcome:
@@ -1338,6 +1364,365 @@ def delete_cloth_outgoing(outgoing_or_id, user=None, request=None):
             status="Success",
             user=user,
         )
+
+
+def sample_cloth_patch(
+    cloth_patch_or_id,
+    sample_length,
+    sample_date=None,
+    recipient="",
+    remarks="",
+    user=None,
+    request=None,
+):
+    """
+    Atomically deducts a sample cut from a ClothPatch so remaining usable cloth
+    bears the entire original production cost:
+      - Example: 10m patch (cost Rs. 100 -> Rs. 10/m), remove 2m sample ->
+        usable cloth becomes 8m bearing full Rs. 100 (Rs. 12.50/m).
+      - Automatically trims existing CleanClothStock allocations if sample eats into
+        already-cleaned meters, and resynchronizes unit/total costs & ClothStock.
+    """
+    patch_id = cloth_patch_or_id.id if hasattr(cloth_patch_or_id, "id") else cloth_patch_or_id
+
+    try:
+        sample_dec = Decimal(str(sample_length)).quantize(Decimal("0.000000"))
+    except Exception:
+        raise ValidationError({"sample_length": ["Invalid sample length value."]})
+
+    if sample_dec <= Decimal("0"):
+        raise ValidationError({"sample_length": ["Sample length must be greater than 0."]})
+
+    with transaction.atomic():
+        try:
+            patch = (
+                ClothPatch.objects
+                .select_for_update()
+                .select_related("cloth_name", "beam_loading__sizing_outcome__yarn_outcome")
+                .get(id=patch_id)
+            )
+        except ClothPatch.DoesNotExist:
+            raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
+
+        if patch.status != ClothPatch.StatusChoices.IN_STOCK:
+            raise ValidationError({
+                "cloth_patch": [
+                    f"Cannot take a sample from Patch '{patch.patch_number}' because its status is '{patch.status}'."
+                ]
+            })
+
+        productive = Decimal(str(patch.productive_length or 0))
+        defected = max(Decimal("0"), Decimal(str(patch.defected_allocated_length or 0)))
+        already_sampled = max(Decimal("0"), Decimal(str(patch.sample_length or 0)))
+        usable_before = max(Decimal("0"), productive - defected - already_sampled)
+
+        if sample_dec >= usable_before:
+            raise ValidationError({
+                "sample_length": [
+                    f"Sample length ({sample_dec}m) must be strictly less than remaining usable cloth "
+                    f"({usable_before}m) so remaining fabric can bear the patch cost."
+                ]
+            })
+
+        s_date = sample_date or timezone.localdate()
+        sample_rec = ClothPatchSample.objects.create(
+            cloth_patch=patch,
+            sample_length=sample_dec,
+            sample_date=s_date,
+            recipient=(recipient or "").strip(),
+            remarks=(remarks or "").strip(),
+            created_by=user,
+        )
+
+        patch.sample_length = (already_sampled + sample_dec).quantize(Decimal("0.000000"))
+        if user:
+            patch.updated_by = user
+            patch.save(update_fields=["sample_length", "updated_by", "updated_at"])
+        else:
+            patch.save(update_fields=["sample_length", "updated_at"])
+
+        clean_records = list(
+            CleanClothStock.objects
+            .select_for_update()
+            .filter(cloth_patch=patch)
+            .order_by("-id")
+        )
+        clean_total_before = sum(Decimal(str(r.total_length or 0)) for r in clean_records)
+        usable_after = usable_before - sample_dec
+        affected_stock_ids = set(
+            ClothStock.objects.filter(cloth_name=patch.cloth_name).values_list("id", flat=True)
+        )
+        for rec in clean_records:
+            affected_stock_ids.add(rec.cloth_stock_id)
+
+        if clean_total_before > usable_after:
+            to_trim = clean_total_before - usable_after
+            for rec in clean_records:
+                if to_trim <= Decimal("0.000000"):
+                    break
+                rec_len = Decimal(str(rec.total_length or 0))
+                if rec_len <= to_trim + Decimal("0.000001"):
+                    to_trim -= rec_len
+                    rec.delete()
+                else:
+                    rec.total_length = (rec_len - to_trim).quantize(Decimal("0.000000"))
+                    to_trim = Decimal("0.000000")
+                    if user:
+                        rec.updated_by = user
+                        rec.save(update_fields=["total_length", "updated_by", "updated_at"])
+                    else:
+                        rec.save(update_fields=["total_length", "updated_at"])
+
+        sync_patch_clean_stock_costs(patch)
+        for sid in affected_stock_ids:
+            sync_cloth_stock_clean_total(sid)
+
+        log_activity(
+            request=request,
+            action="Sample Cloth Patch",
+            description=(
+                f"Removed {sample_dec}m sample from Patch '{patch.patch_number}' "
+                f"(usable remaining: {usable_after}m bearing full patch cost)."
+            ),
+            module="Factory – Cloth Stock",
+            status="Success",
+            user=user,
+        )
+
+        patch.refresh_from_db()
+        return patch, sample_rec
+
+
+def _generate_split_child_patch_number(parent_patch_number, index, custom_number=""):
+    candidate = (custom_number or "").strip()
+    if candidate:
+        if ClothPatch.objects.filter(patch_number=candidate).exists():
+            raise ValidationError({"parts": [f"Patch number '{candidate}' already exists."]})
+        return candidate
+
+    suffix_char = chr(65 + index) if index < 26 else f"P{index + 1}"
+    candidate = f"{parent_patch_number}-{suffix_char}"
+    counter = 2
+    while ClothPatch.objects.filter(patch_number=candidate).exists():
+        candidate = f"{parent_patch_number}-{suffix_char}{counter}"
+        counter += 1
+    return candidate
+
+
+def split_cloth_patch(
+    cloth_patch_or_id,
+    parts,
+    split_date=None,
+    remarks="",
+    user=None,
+    request=None,
+):
+    """
+    Atomically splits a ClothPatch into 2 or more smaller ClothPatch rolls whose
+    lengths sum to the original patch's remaining usable cloth, dividing the parent's
+    full production cost proportionally across each child roll:
+      - Example: 10m patch (cost Rs. 100) split into 5m + 5m ->
+        creates two 5m child patches each bearing Rs. 50 (Rs. 10/m).
+      - Parent patch is marked status = 'Split' (preserving loom/beam production record).
+      - Any CleanClothStock on the parent is transferred proportionally to the children
+        and ClothStock totals are resynchronized.
+    """
+    patch_id = cloth_patch_or_id.id if hasattr(cloth_patch_or_id, "id") else cloth_patch_or_id
+
+    if not isinstance(parts, list) or len(parts) < 2:
+        raise ValidationError({"parts": ["Please provide at least 2 piece lengths to split the patch."]})
+
+    parsed_parts = []
+    total_split_len = Decimal("0.000000")
+    for idx, raw in enumerate(parts):
+        if isinstance(raw, dict):
+            raw_len = raw.get("length", raw.get("meters", raw.get("productive_length")))
+            custom_no = raw.get("patch_number") or raw.get("patchNumber") or ""
+            part_remarks = raw.get("remarks") or ""
+        else:
+            raw_len = raw
+            custom_no = ""
+            part_remarks = ""
+
+        try:
+            part_len = Decimal(str(raw_len)).quantize(Decimal("0.000000"))
+        except Exception:
+            raise ValidationError({"parts": [f"Invalid length in split part #{idx + 1}."]})
+
+        if part_len <= Decimal("0.000000"):
+            raise ValidationError({"parts": [f"Split piece #{idx + 1} must be greater than 0 meters."]})
+
+        parsed_parts.append({
+            "length": part_len,
+            "custom_no": custom_no,
+            "remarks": part_remarks,
+        })
+        total_split_len += part_len
+
+    with transaction.atomic():
+        try:
+            patch = (
+                ClothPatch.objects
+                .select_for_update()
+                .select_related("loom", "beam", "beam_loading__sizing_outcome__yarn_outcome", "cloth_name")
+                .get(id=patch_id)
+            )
+        except ClothPatch.DoesNotExist:
+            raise ValidationError({"cloth_patch": [f"ClothPatch #{patch_id} does not exist."]})
+
+        if patch.status != ClothPatch.StatusChoices.IN_STOCK:
+            raise ValidationError({
+                "cloth_patch": [
+                    f"Cannot split Patch '{patch.patch_number}' because its status is '{patch.status}'."
+                ]
+            })
+
+        productive = Decimal(str(patch.productive_length or 0))
+        defected = max(Decimal("0"), Decimal(str(patch.defected_allocated_length or 0)))
+        sampled = max(Decimal("0"), Decimal(str(patch.sample_length or 0)))
+        usable_before = max(Decimal("0"), productive - defected - sampled)
+
+        if usable_before <= Decimal("0"):
+            raise ValidationError({"cloth_patch": ["This patch has 0 usable meters remaining to split."]})
+
+        if abs(total_split_len - usable_before) > Decimal("0.000100"):
+            raise ValidationError({
+                "parts": [
+                    f"Split piece lengths sum to {total_split_len}m, which must equal the patch's usable length ({usable_before}m)."
+                ]
+            })
+
+        full_parent_cost = resolve_patch_full_cost(patch)
+        effective_unit_cost = (full_parent_cost / total_split_len).quantize(Decimal("0.000001"))
+
+        parent_weft_cost = Decimal(str(patch.weft_cost or 0))
+        parent_clean_records = list(
+            CleanClothStock.objects
+            .select_for_update()
+            .filter(cloth_patch=patch)
+            .order_by("id")
+        )
+        total_parent_clean = sum(Decimal(str(r.total_length or 0)) for r in parent_clean_records)
+        target_stock = (
+            parent_clean_records[0].cloth_stock
+            if parent_clean_records
+            else ClothStock.objects.filter(cloth_name=patch.cloth_name).first()
+        )
+        if not target_stock:
+            target_stock, _ = ClothStock.objects.get_or_create(
+                cloth_name=patch.cloth_name,
+                defaults={"total_length": Decimal("0.000000"), "created_by": user, "updated_by": user},
+            )
+        clean_stock_date = (
+            split_date
+            or (parent_clean_records[0].stock_date if parent_clean_records else None)
+            or patch.patch_date
+        )
+
+        affected_stock_ids = {target_stock.id}
+        for rec in parent_clean_records:
+            affected_stock_ids.add(rec.cloth_stock_id)
+            rec.delete()
+
+        remaining_clean_to_assign = min(usable_before, total_parent_clean)
+        is_fully_clean_split = abs(total_parent_clean - usable_before) <= Decimal("0.000100")
+
+        children = []
+        running_cost = Decimal("0.000000")
+        running_weft_cost = Decimal("0.000000")
+        last_idx = len(parsed_parts) - 1
+
+        for idx, p_info in enumerate(parsed_parts):
+            c_len = p_info["length"]
+            if idx == last_idx:
+                c_total_cost = max(Decimal("0.000000"), (full_parent_cost - running_cost).quantize(Decimal("0.000001")))
+                c_weft_cost = max(Decimal("0.000000"), (parent_weft_cost - running_weft_cost).quantize(Decimal("0.000001")))
+            else:
+                ratio = c_len / total_split_len
+                c_total_cost = (full_parent_cost * ratio).quantize(Decimal("0.000001"))
+                c_weft_cost = (parent_weft_cost * ratio).quantize(Decimal("0.000001"))
+                running_cost += c_total_cost
+                running_weft_cost += c_weft_cost
+
+            c_patch_no = _generate_split_child_patch_number(patch.patch_number, idx, p_info["custom_no"])
+            c_note = p_info["remarks"] or (
+                f"{remarks.strip()} | " if remarks and remarks.strip() else ""
+            ) + f"Split from {patch.patch_number} ({c_len}m of {usable_before}m)"
+
+            child = ClothPatch.objects.create(
+                parent_patch=patch,
+                loom=patch.loom,
+                beam=patch.beam,
+                beam_loading=patch.beam_loading,
+                patch_number=c_patch_no,
+                cloth_name=patch.cloth_name,
+                patch_date=patch.patch_date,
+                bundle_count=1,
+                productive_length=c_len,
+                weft_yarn_rate_per_lb=patch.weft_yarn_rate_per_lb,
+                weft_weight_per_meter=patch.weft_weight_per_meter,
+                weft_rate_per_meter=patch.weft_rate_per_meter,
+                weft_cost=c_weft_cost,
+                lakhai_cost_per_meter=patch.lakhai_cost_per_meter,
+                warping_sizing_cost_per_meter=patch.warping_sizing_cost_per_meter,
+                warp_rate_per_meter=patch.warp_rate_per_meter,
+                total_cost_override=c_total_cost,
+                status=ClothPatch.StatusChoices.IN_STOCK,
+                remarks=c_note,
+                created_by=user,
+                updated_by=user,
+            )
+            children.append(child)
+
+            if is_fully_clean_split:
+                alloc_clean = c_len
+            elif remaining_clean_to_assign > Decimal("0.000000"):
+                alloc_clean = min(c_len, remaining_clean_to_assign).quantize(Decimal("0.000000"))
+                remaining_clean_to_assign -= alloc_clean
+            else:
+                alloc_clean = Decimal("0.000000")
+
+            if alloc_clean > Decimal("0.000000"):
+                c_unit = (c_total_cost / c_len).quantize(Decimal("0.000001")) if c_len > Decimal("0") else effective_unit_cost
+                alloc_cost = c_total_cost if alloc_clean == c_len else (alloc_clean * c_unit).quantize(Decimal("0.000001"))
+                CleanClothStock.objects.create(
+                    cloth_stock=target_stock,
+                    cloth_patch=child,
+                    total_length=alloc_clean,
+                    unit_cost_per_meter=c_unit,
+                    total_cost=alloc_cost,
+                    stock_date=clean_stock_date,
+                    remarks=f"Split from {patch.patch_number}",
+                    created_by=user,
+                    updated_by=user,
+                )
+
+        patch.status = ClothPatch.StatusChoices.SPLIT
+        child_list_str = ", ".join(f"{c.patch_number} ({c.productive_length}m)" for c in children)
+        split_note = f"Split into {len(children)} patches: {child_list_str}"
+        patch.remarks = f"{patch.remarks} | {split_note}".strip(" |") if patch.remarks else split_note
+        if user:
+            patch.updated_by = user
+            patch.save(update_fields=["status", "remarks", "updated_by", "updated_at"])
+        else:
+            patch.save(update_fields=["status", "remarks", "updated_at"])
+
+        for sid in affected_stock_ids:
+            sync_cloth_stock_clean_total(sid)
+
+        log_activity(
+            request=request,
+            action="Split Cloth Patch",
+            description=(
+                f"Split Patch '{patch.patch_number}' ({usable_before}m, cost Rs. {full_parent_cost}) "
+                f"into {len(children)} patches: {child_list_str}."
+            ),
+            module="Factory – Cloth Stock",
+            status="Success",
+            user=user,
+        )
+
+        return patch, children
 
 
 

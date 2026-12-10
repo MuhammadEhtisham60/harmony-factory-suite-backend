@@ -34,6 +34,7 @@ from .services import (
     resolve_loading_base_cost_per_meter,
     resolve_patch_base_cost_per_meter,
     resolve_patch_unit_cost_per_meter,
+    resolve_patch_full_cost,
     resolve_patch_clean_unit_cost_per_meter,
     sync_beam_loading_stock_costs,
     sync_patch_clean_stock_costs,
@@ -242,6 +243,16 @@ class ClothPatchSerializer(serializers.ModelSerializer):
 
     status = serializers.CharField(read_only=True)
 
+    parentPatch = serializers.PrimaryKeyRelatedField(source="parent_patch", read_only=True)
+    parent_patch = serializers.PrimaryKeyRelatedField(read_only=True)
+    parentPatchNumber = serializers.CharField(source="parent_patch.patch_number", read_only=True, default=None)
+
+    sampleLength = serializers.DecimalField(source="sample_length", max_digits=15, decimal_places=6, read_only=True)
+    sample_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
+
+    totalCostOverride = serializers.DecimalField(source="total_cost_override", max_digits=18, decimal_places=6, read_only=True)
+    total_cost_override = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+
     cleanAllocatedLength = serializers.DecimalField(source="clean_allocated_length", max_digits=15, decimal_places=6, read_only=True)
     clean_allocated_length = serializers.DecimalField(max_digits=15, decimal_places=6, read_only=True)
 
@@ -315,6 +326,13 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "warpRatePerMeter",
             "warp_rate_per_meter",
             "status",
+            "parentPatch",
+            "parent_patch",
+            "parentPatchNumber",
+            "sampleLength",
+            "sample_length",
+            "totalCostOverride",
+            "total_cost_override",
             "cleanAllocatedLength",
             "clean_allocated_length",
             "defectedAllocatedLength",
@@ -343,6 +361,13 @@ class ClothPatchSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "status",
+            "parentPatch",
+            "parent_patch",
+            "parentPatchNumber",
+            "sampleLength",
+            "sample_length",
+            "totalCostOverride",
+            "total_cost_override",
             "setNo",
             "set_no",
             "cleanAllocatedLength",
@@ -415,8 +440,9 @@ class ClothPatchSerializer(serializers.ModelSerializer):
 
     def _get_available_decimal(self, obj):
         productive = Decimal(str(obj.productive_length or 0))
-        defected = Decimal(str(obj.defected_allocated_length or 0))
-        return max(Decimal("0.000000"), productive - defected)
+        defected = max(Decimal("0"), Decimal(str(obj.defected_allocated_length or 0)))
+        sampled = max(Decimal("0"), Decimal(str(obj.sample_length or 0)))
+        return max(Decimal("0.000000"), productive - defected - sampled)
 
     def _get_unit_cost_decimal(self, obj):
         cache = self.context.setdefault("_patch_unit_cost_cache", {})
@@ -464,9 +490,7 @@ class ClothPatchSerializer(serializers.ModelSerializer):
         avail = self._get_available_decimal(obj)
         if avail <= Decimal("0"):
             return "0.000000"
-        productive = Decimal(str(obj.productive_length or 0))
-        raw_unit = resolve_patch_unit_cost_per_meter(obj)
-        return str((productive * raw_unit).quantize(Decimal("0.000000")))
+        return str(resolve_patch_full_cost(obj))
 
     def get_total_cost(self, obj):
         return self.get_totalCost(obj)
@@ -771,7 +795,8 @@ def _build_set_production_summary(loading, cache):
     sizing_set_length_meters = so_set_length.quantize(Decimal("0.01"))
 
     patch_meters = (
-        ClothPatch.objects.filter(beam_loading__sizing_outcome=so).aggregate(s=Sum("productive_length"))["s"]
+        ClothPatch.objects.filter(beam_loading__sizing_outcome=so, parent_patch__isnull=True)
+        .aggregate(s=Sum("productive_length"))["s"]
         or Decimal("0")
     )
     clean_meters = (
@@ -842,7 +867,7 @@ def _serialize_loading_cost_breakdown(loading, summary_cache):
     patch_agg_cache = summary_cache.setdefault("_patch_weft_agg", {})
     if loading.id not in patch_agg_cache:
         patches = list(
-            ClothPatch.objects.filter(beam_loading_id=loading.id).only(
+            ClothPatch.objects.filter(beam_loading_id=loading.id, parent_patch__isnull=True).only(
                 "productive_length",
                 "weft_rate_per_meter",
                 "weft_weight_per_meter",

@@ -54,6 +54,8 @@ from .services import (
     delete_clean_cloth_stock,
     delete_defected_cloth_stock,
     delete_cloth_outgoing,
+    sample_cloth_patch,
+    split_cloth_patch,
 )
 
 
@@ -186,6 +188,7 @@ class ClothPatchViewSet(ModelViewSet):
     queryset = (
         ClothPatch.objects
         .select_related(
+            "parent_patch",
             "loom",
             "beam",
             "beam_loading__sizing_outcome__yarn_outcome",
@@ -197,6 +200,15 @@ class ClothPatchViewSet(ModelViewSet):
         .all()
     )
     serializer_class = ClothPatchSerializer
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "list":
+            status_param = str(self.request.query_params.get("status") or "").strip().lower()
+            include_split = str(self.request.query_params.get("include_split") or "").strip().lower() in ("1", "true", "yes")
+            if not include_split and status_param != "split":
+                qs = qs.exclude(status=ClothPatch.StatusChoices.SPLIT)
+        return qs
     permission_classes = [IsAuthenticated, HasERPModulePermission]
     pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
@@ -281,7 +293,7 @@ class ClothPatchViewSet(ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        existing_count = ClothPatch.objects.filter(beam_loading=loading).count()
+        existing_count = ClothPatch.objects.filter(beam_loading=loading, parent_patch__isnull=True).count()
         next_seq = existing_count + 1
 
         # 1. Set Part
@@ -354,7 +366,7 @@ class ClothPatchViewSet(ModelViewSet):
         if hasattr(updated.beam_loading, "reconciliation") and updated.beam_loading.reconciliation:
             recon = updated.beam_loading.reconciliation
             patch_sum = (
-                ClothPatch.objects.filter(beam_loading=updated.beam_loading)
+                ClothPatch.objects.filter(beam_loading=updated.beam_loading, parent_patch__isnull=True)
                 .aggregate(s=Sum("productive_length"))["s"]
                 or Decimal("0.000000")
             )
@@ -403,7 +415,7 @@ class ClothPatchViewSet(ModelViewSet):
         if hasattr(loading, "reconciliation") and loading.reconciliation:
             recon = loading.reconciliation
             patch_sum = (
-                ClothPatch.objects.filter(beam_loading=loading)
+                ClothPatch.objects.filter(beam_loading=loading, parent_patch__isnull=True)
                 .aggregate(s=Sum("productive_length"))["s"]
                 or Decimal("0.000000")
             )
@@ -426,6 +438,78 @@ class ClothPatchViewSet(ModelViewSet):
             "success": True,
             "message": f"Cloth patch '{patch_num}' deleted successfully.",
         }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="sample")
+    def sample(self, request, pk=None):
+        """
+        Deduct sample meters from an In-Stock patch so remaining usable cloth bears
+        the entire original patch cost.
+        """
+        instance = self.get_object()
+        sample_len = (
+            request.data.get("sampleLength")
+            if request.data.get("sampleLength") is not None
+            else request.data.get("sample_length")
+        )
+        if sample_len is None:
+            raise ValidationError({"sample_length": ["sample_length (meters) is required."]})
+
+        raw_date = request.data.get("sampleDate") or request.data.get("sample_date")
+        parsed_date = parse_date(str(raw_date)) if raw_date else None
+        if raw_date and not parsed_date:
+            raise ValidationError({"sample_date": ["Invalid date format (expected YYYY-MM-DD)."]})
+
+        recipient = request.data.get("recipient") or ""
+        remarks = request.data.get("remarks") or ""
+
+        patch, sample_rec = sample_cloth_patch(
+            cloth_patch_or_id=instance,
+            sample_length=sample_len,
+            sample_date=parsed_date,
+            recipient=recipient,
+            remarks=remarks,
+            user=request.user,
+            request=request,
+        )
+        out = ClothPatchSerializer(patch, context={"request": request})
+        return Response({
+            "success": True,
+            "message": f"Removed {sample_rec.sample_length}m sample from '{patch.patch_number}'.",
+            "data": out.data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="split")
+    def split(self, request, pk=None):
+        """
+        Split an In-Stock patch into 2 or more smaller child patches dividing
+        the original patch cost proportionally across the new rolls.
+        """
+        instance = self.get_object()
+        parts = request.data.get("parts") or request.data.get("pieces") or []
+        raw_date = request.data.get("splitDate") or request.data.get("split_date")
+        parsed_date = parse_date(str(raw_date)) if raw_date else None
+        if raw_date and not parsed_date:
+            raise ValidationError({"split_date": ["Invalid date format (expected YYYY-MM-DD)."]})
+        remarks = request.data.get("remarks") or ""
+
+        parent, children = split_cloth_patch(
+            cloth_patch_or_id=instance,
+            parts=parts,
+            split_date=parsed_date,
+            remarks=remarks,
+            user=request.user,
+            request=request,
+        )
+        parent_data = ClothPatchSerializer(parent, context={"request": request}).data
+        children_data = ClothPatchSerializer(children, many=True, context={"request": request}).data
+        return Response({
+            "success": True,
+            "message": f"Split '{parent.patch_number}' into {len(children)} patches.",
+            "data": {
+                "parent": parent_data,
+                "children": children_data,
+            },
+        }, status=status.HTTP_201_CREATED)
 
 
 class RawStockViewSet(ClothPatchViewSet):
@@ -463,7 +547,12 @@ class ClothStockViewSet(ModelViewSet):
     def get_queryset(self):
         clean_cnt_subquery = (
             CleanClothStock.objects.filter(cloth_stock=OuterRef("pk"))
-            .exclude(cloth_patch__status=ClothPatch.StatusChoices.SOLD)
+            .exclude(
+                cloth_patch__status__in=[
+                    ClothPatch.StatusChoices.SOLD,
+                    ClothPatch.StatusChoices.SPLIT,
+                ]
+            )
             .values("cloth_stock")
             .annotate(cnt=Count("id"))
             .values("cnt")
@@ -552,7 +641,12 @@ class ClothStockViewSet(ModelViewSet):
         date_from = parse_date(request.query_params.get("date_from") or "")
         date_to = parse_date(request.query_params.get("date_to") or "")
 
-        clean_qs = CleanClothStock.objects.exclude(cloth_patch__status=ClothPatch.StatusChoices.SOLD)
+        clean_qs = CleanClothStock.objects.exclude(
+            cloth_patch__status__in=[
+                ClothPatch.StatusChoices.SOLD,
+                ClothPatch.StatusChoices.SPLIT,
+            ]
+        )
         defected_qs = DefectedClothStock.objects.all()
         if date_from:
             clean_qs = clean_qs.filter(stock_date__gte=date_from)

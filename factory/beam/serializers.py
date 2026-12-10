@@ -860,7 +860,7 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
     def get_totalMetersProduced(self, obj):
         from django.db.models import Sum
         patch_total = (
-            obj.cloth_patches.aggregate(Sum("productive_length"))["productive_length__sum"]
+            obj.cloth_patches.filter(parent_patch__isnull=True).aggregate(Sum("productive_length"))["productive_length__sum"]
             if hasattr(obj, "cloth_patches")
             else None
         )

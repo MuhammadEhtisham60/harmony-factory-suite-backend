@@ -132,6 +132,16 @@ class ClothPatch(models.Model):
     class StatusChoices(models.TextChoices):
         IN_STOCK = "In Stock", "In Stock"
         SOLD = "Sold", "Sold"
+        SPLIT = "Split", "Split"
+
+    parent_patch = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="split_children",
+        help_text="Parent patch when this roll was created by splitting a larger patch"
+    )
 
     loom = models.ForeignKey(
         "factory.Loom",
@@ -242,7 +252,22 @@ class ClothPatch(models.Model):
         choices=StatusChoices.choices,
         default=StatusChoices.IN_STOCK,
         db_index=True,
-        help_text="Dispatch/sale status of this cloth patch (In Stock vs Sold)"
+        help_text="Dispatch/sale status of this cloth patch (In Stock, Sold, or Split)"
+    )
+
+    sample_length = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        default=Decimal("0.000000"),
+        help_text="Total cloth length removed as sample(s); remaining usable cloth bears full cost"
+    )
+
+    total_cost_override = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Proportional total cost inherited from parent patch on split"
     )
 
     remarks = models.TextField(
@@ -297,11 +322,24 @@ class ClothPatch(models.Model):
 
     @property
     def classified_length(self):
-        return self.clean_allocated_length + self.defected_allocated_length
+        return (
+            self.clean_allocated_length
+            + self.defected_allocated_length
+            + Decimal(str(self.sample_length or 0))
+        )
+
+    @property
+    def usable_length(self):
+        rem = (
+            Decimal(str(self.productive_length or 0))
+            - self.defected_allocated_length
+            - Decimal(str(self.sample_length or 0))
+        )
+        return rem if rem > Decimal("0") else Decimal("0.000000")
 
     @property
     def unallocated_length(self):
-        rem = self.productive_length - self.classified_length
+        rem = Decimal(str(self.productive_length or 0)) - self.classified_length
         return rem if rem > Decimal("0") else Decimal("0.000000")
 
 
@@ -772,4 +810,54 @@ class ClothOutgoingItem(models.Model):
 
     def __str__(self):
         return f"Than #{self.than_number} - {self.patch_number} ({self.meters}m)"
+
+
+class ClothPatchSample(models.Model):
+    """
+    Audit log for sample cloth removed from a ClothPatch.
+    Remaining usable cloth on the patch bears the full original production cost.
+    """
+    cloth_patch = models.ForeignKey(
+        ClothPatch,
+        on_delete=models.CASCADE,
+        related_name="sample_records",
+        help_text="Cloth patch from which the sample was taken"
+    )
+    sample_length = models.DecimalField(
+        max_digits=15,
+        decimal_places=6,
+        help_text="Sample cloth length removed in meters"
+    )
+    sample_date = models.DateField(
+        default=timezone.localdate,
+        help_text="Date sample was taken"
+    )
+    recipient = models.CharField(
+        max_length=150,
+        blank=True,
+        default="",
+        help_text="Buyer, QC lab, or party receiving the sample"
+    )
+    remarks = models.TextField(
+        blank=True,
+        default="",
+        help_text="Notes or reason for taking sample"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_cloth_patch_samples"
+    )
+
+    class Meta:
+        ordering = ["-sample_date", "-id"]
+        verbose_name = "Cloth Patch Sample"
+        verbose_name_plural = "Cloth Patch Samples"
+
+    def __str__(self):
+        return f"Sample {self.sample_length}m from {self.cloth_patch.patch_number}"
+
 
