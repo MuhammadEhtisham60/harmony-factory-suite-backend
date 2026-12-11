@@ -18,6 +18,7 @@ from factory.yarn.warping.models import Warping
 from factory.yarn.b_grade_yarn.models import BGradeYarn
 from factory.cloth.models import ClothName, ClothPatch, ClothPatchSample, ClothStock, CleanClothStock, DefectedClothStock, ClothOutgoing, ClothOutgoingItem
 from factory.bank_account.models import BankAccount, BankTransaction
+from factory.expense.models import Expense
 from factory.sales.customer_ledger.models import ClothSale, ClothCustomerPayment
 from factory.inventory.category.models import InventoryCategory
 from factory.inventory.unit.models import InventoryUnit

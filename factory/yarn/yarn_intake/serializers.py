@@ -198,7 +198,8 @@ class YarnOutcomeItemSerializer(serializers.ModelSerializer):
         write_only=True,
         required=False,
     )
-    bags = serializers.IntegerField(min_value=1)
+    bags = serializers.IntegerField(min_value=0, default=0)
+    cones = serializers.IntegerField(min_value=0, default=0, required=False)
     conesPerBag = serializers.IntegerField(
         source="cones_per_bag", required=False, default=0
     )
@@ -223,6 +224,7 @@ class YarnOutcomeItemSerializer(serializers.ModelSerializer):
             "yarnIntake",
             "yarnIntakeId",
             "bags",
+            "cones",
             "conesPerBag",
             "weightPerBagKg",
             "weightKg",
@@ -238,6 +240,7 @@ class YarnOutcomeItemSerializer(serializers.ModelSerializer):
                 "setNo": obj.yarn_intake.set_no,
                 "supplierName": obj.yarn_intake.supplier.supplier_name if obj.yarn_intake.supplier else "",
                 "remainingBags": obj.yarn_intake.remaining_bags,
+                "remainingCones": obj.yarn_intake.remaining_cones,
                 "weightPerBagKg": str(obj.yarn_intake.weight_per_bag_kg),
             }
         return None
@@ -252,6 +255,14 @@ class YarnOutcomeItemSerializer(serializers.ModelSerializer):
             data["bags"] = data["outcome_bags"]
         if "outcomeBags" in data and "bags" not in data:
             data["bags"] = data["outcomeBags"]
+        if "outcome_cones" in data and "cones" not in data:
+            data["cones"] = data["outcome_cones"]
+        if "outcomeCones" in data and "cones" not in data:
+            data["cones"] = data["outcomeCones"]
+        if "loose_cones" in data and "cones" not in data:
+            data["cones"] = data["loose_cones"]
+        if "looseCones" in data and "cones" not in data:
+            data["cones"] = data["looseCones"]
         if "cones_per_bag" in data and "conesPerBag" not in data:
             data["conesPerBag"] = data["cones_per_bag"]
         if "outcome_cones_per_bag" in data and "conesPerBag" not in data:
@@ -272,6 +283,9 @@ class YarnOutcomeItemSerializer(serializers.ModelSerializer):
         ret["yarn_intake_id"] = instance.yarn_intake_id
         ret["outcome_bags"] = instance.bags
         ret["outcomeBags"] = instance.bags
+        ret["cones"] = instance.cones
+        ret["outcome_cones"] = instance.cones
+        ret["outcomeCones"] = instance.cones
         ret["weight_per_bag_kg"] = str(instance.weight_per_bag_kg)
         ret["weight_kg"] = str(instance.weight_kg)
         ret["weight_lb"] = str(instance.weight_lb)
@@ -342,6 +356,8 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
         required=False
     )
     outcomeBags = serializers.IntegerField(source="outcome_bags", min_value=0, required=False)
+    outcomeCones = serializers.IntegerField(source="outcome_cones", min_value=0, required=False, default=0)
+    outcome_cones = serializers.IntegerField(min_value=0, required=False, default=0)
     outcomeConesPerBag = serializers.IntegerField(
         source="outcome_cones_per_bag", required=False, default=0
     )
@@ -470,6 +486,8 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
             "yarnCount",
             "outcomeType",
             "outcomeBags",
+            "outcomeCones",
+            "outcome_cones",
             "outcomeConesPerBag",
             "outcomeWeightPerBagKg",
             "outcomeWeightKg",
@@ -967,23 +985,44 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                         "intakes": [f"Invalid yarn intake ID '{raw_intake_id}' at position {idx}."]
                     })
 
-                raw_bags = (
-                    item.get("bags")
-                    or item.get("outcomeBags")
-                    or item.get("outcome_bags")
-                    or item.get("quantity")
-                )
+                raw_bags = item.get("bags")
                 if raw_bags is None:
-                    raise serializers.ValidationError({
-                        "intakes": [f"Bags count is required for intake '{intake_obj.set_no or intake_obj.id}'."]
-                    })
+                    raw_bags = item.get("outcomeBags")
+                if raw_bags is None:
+                    raw_bags = item.get("outcome_bags")
+                if raw_bags is None:
+                    raw_bags = item.get("quantity")
+                raw_loose_cones = item.get("cones")
+                if raw_loose_cones is None:
+                    raw_loose_cones = item.get("outcomeCones")
+                if raw_loose_cones is None:
+                    raw_loose_cones = item.get("outcome_cones")
+                if raw_loose_cones is None:
+                    raw_loose_cones = item.get("looseCones")
+                if raw_loose_cones is None:
+                    raw_loose_cones = item.get("loose_cones")
+
                 try:
-                    bags_val = int(raw_bags)
-                    if bags_val <= 0:
+                    bags_val = int(raw_bags) if raw_bags is not None and str(raw_bags).strip() != "" else 0
+                    if bags_val < 0:
                         raise ValueError()
                 except (ValueError, TypeError):
                     raise serializers.ValidationError({
-                        "intakes": [f"Bags must be a positive integer for intake '{intake_obj.set_no or intake_obj.id}'."]
+                        "intakes": [f"Bags must be a non-negative integer for intake '{intake_obj.set_no or intake_obj.id}'."]
+                    })
+
+                try:
+                    loose_cones_val = int(raw_loose_cones) if raw_loose_cones is not None and str(raw_loose_cones).strip() != "" else 0
+                    if loose_cones_val < 0:
+                        raise ValueError()
+                except (ValueError, TypeError):
+                    raise serializers.ValidationError({
+                        "intakes": [f"Cones must be a non-negative integer for intake '{intake_obj.set_no or intake_obj.id}'."]
+                    })
+
+                if bags_val <= 0 and loose_cones_val <= 0:
+                    raise serializers.ValidationError({
+                        "intakes": [f"Specify at least 1 bag or 1 cone for intake '{intake_obj.set_no or intake_obj.id}'."]
                     })
 
                 raw_cones = (
@@ -1005,6 +1044,7 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                 parsed_items.append({
                     "intake": intake_obj,
                     "bags": bags_val,
+                    "cones": loose_cones_val,
                     "cones_per_bag": cones_val,
                     "weight_per_bag_kg": wpb_val,
                 })
@@ -1043,6 +1083,7 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                 parsed_items.append({
                     "intake": intake_val,
                     "bags": outcome_bags,
+                    "cones": int(attrs.get("outcome_cones") or self.initial_data.get("outcomeCones") or self.initial_data.get("outcome_cones") or 0),
                     "cones_per_bag": cones_val,
                     "weight_per_bag_kg": wpb_val,
                 })
@@ -1093,8 +1134,10 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
             if parsed_items:
                 from collections import defaultdict
                 bags_per_intake = defaultdict(int)
+                cones_per_intake = defaultdict(int)
                 for item in parsed_items:
                     bags_per_intake[item["intake"].id] += item["bags"]
+                    cones_per_intake[item["intake"].id] += item.get("cones", 0)
 
                 first_intake = parsed_items[0]["intake"]
                 first_stock = first_intake.stock
@@ -1114,33 +1157,69 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                                 ]
                             })
 
-                for intake_id, total_requested in bags_per_intake.items():
+                for intake_id in set(list(bags_per_intake.keys()) + list(cones_per_intake.keys())):
                     intake = YarnIntake.objects.get(pk=intake_id)
-                    available = intake.remaining_bags
-                    if self.instance:
-                        prev_item_bags = self.instance.items.filter(yarn_intake=intake).aggregate(s=Sum("bags"))["s"] or 0
-                        available += prev_item_bags
+                    req_bags = bags_per_intake[intake_id]
+                    req_loose_cones = cones_per_intake[intake_id]
+                    cpb = intake.cones_per_bag or 0
 
-                    if total_requested > available:
-                        err_field = "intakes" if raw_items is not None else "outcomeBags"
-                        raise serializers.ValidationError({
-                            err_field: [
-                                f"Yarn intake batch '{intake.set_no or intake.id}' only has {available} bags remaining. "
-                                f"Cannot dispatch {total_requested} bags."
-                            ]
-                        })
+                    if cpb > 0:
+                        available_cones = intake.remaining_cones
+                        if self.instance:
+                            prev_agg = self.instance.items.filter(yarn_intake=intake).aggregate(
+                                b=Sum("bags"), c=Sum("cones")
+                            )
+                            available_cones += ((prev_agg["b"] or 0) * cpb) + (prev_agg["c"] or 0)
+                        requested_cones = (req_bags * cpb) + req_loose_cones
+                        if requested_cones > available_cones:
+                            avail_b = available_cones // cpb
+                            avail_c = available_cones % cpb
+                            err_field = "intakes" if raw_items is not None else "outcomeBags"
+                            raise serializers.ValidationError({
+                                err_field: [
+                                    f"Yarn intake batch '{intake.set_no or intake.id}' only has "
+                                    f"{avail_b} bags + {avail_c} cones ({available_cones} cones) remaining. "
+                                    f"Cannot dispatch {req_bags} bags + {req_loose_cones} cones ({requested_cones} cones)."
+                                ]
+                            })
+                    else:
+                        available = intake.remaining_bags
+                        if self.instance:
+                            prev_item_bags = self.instance.items.filter(yarn_intake=intake).aggregate(s=Sum("bags"))["s"] or 0
+                            available += prev_item_bags
+                        if req_bags > available:
+                            err_field = "intakes" if raw_items is not None else "outcomeBags"
+                            raise serializers.ValidationError({
+                                err_field: [
+                                    f"Yarn intake batch '{intake.set_no or intake.id}' only has {available} bags remaining. "
+                                    f"Cannot dispatch {req_bags} bags."
+                                ]
+                            })
 
                 total_bags = sum(it["bags"] for it in parsed_items)
-                total_kg = sum(Decimal(str(it["bags"])) * Decimal(str(it["weight_per_bag_kg"])) for it in parsed_items)
-                avg_wpb = (total_kg / Decimal(str(total_bags))).quantize(Decimal("0.000001")) if total_bags > 0 else Decimal("0")
+                total_loose_cones = sum(it.get("cones", 0) for it in parsed_items)
+                total_kg = Decimal("0.000000")
+                for it in parsed_items:
+                    wpb_dec = Decimal(str(it["weight_per_bag_kg"] or 0))
+                    cpb_dec = Decimal(str(it["cones_per_bag"] or 0))
+                    wpc_dec = (wpb_dec / cpb_dec) if cpb_dec > 0 else Decimal("0.000000")
+                    total_kg += (Decimal(str(it["bags"])) * wpb_dec) + (Decimal(str(it.get("cones", 0))) * wpc_dec)
+
+                avg_wpb = (
+                    (total_kg / Decimal(str(total_bags))).quantize(Decimal("0.000001"))
+                    if total_bags > 0
+                    else Decimal(str(parsed_items[0]["weight_per_bag_kg"] or 0))
+                )
                 avg_cones = parsed_items[0]["cones_per_bag"]
 
                 attrs["outcome_bags"] = total_bags
+                attrs["outcome_cones"] = total_loose_cones
                 attrs["outcome_weight_per_bag_kg"] = avg_wpb
                 attrs["outcome_cones_per_bag"] = avg_cones
                 attrs["stock"] = first_stock
             else:
                 attrs["outcome_bags"] = 0
+                attrs["outcome_cones"] = 0
                 attrs["outcome_weight_per_bag_kg"] = Decimal("0")
                 attrs["outcome_cones_per_bag"] = 0
 
@@ -1278,13 +1357,17 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
             getattr(self.instance, "outcome_bags", 0) if self.instance else 0
         )
         total_bg_cones = sum(b["cones"] for b in attrs.get("_parsed_bg_items", []))
-        if outcome_bags <= 0:
+        outcome_cones = attrs.get(
+            "outcome_cones",
+            getattr(self.instance, "outcome_cones", 0) if self.instance else 0
+        ) or 0
+        if outcome_bags <= 0 and outcome_cones <= 0:
             if not (
                 ((outcome_type in (YarnOutcome.OutcomeTypeChoices.SIZING, YarnOutcome.OutcomeTypeChoices.WARPING)) and (merged_sizing_bags > 0 or merged_b_grade_cones > 0))
                 or total_bg_cones > 0
             ):
                 raise serializers.ValidationError({
-                    "outcomeBags": ["Outcome bags must be greater than 0, or B-grade cones must be allocated."]
+                    "outcomeBags": ["Outcome bags or cones must be greater than 0, or B-grade cones must be allocated."]
                 })
 
         return attrs
@@ -1322,6 +1405,7 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                     yarn_outcome=outcome,
                     yarn_intake=intake,
                     bags=item["bags"],
+                    cones=item.get("cones", 0),
                     cones_per_bag=item["cones_per_bag"],
                     weight_per_bag_kg=item["weight_per_bag_kg"],
                 )
@@ -1427,6 +1511,7 @@ class YarnOutcomeSerializer(serializers.ModelSerializer):
                         yarn_outcome=instance,
                         yarn_intake=intake,
                         bags=item["bags"],
+                        cones=item.get("cones", 0),
                         cones_per_bag=item["cones_per_bag"],
                         weight_per_bag_kg=item["weight_per_bag_kg"],
                     )

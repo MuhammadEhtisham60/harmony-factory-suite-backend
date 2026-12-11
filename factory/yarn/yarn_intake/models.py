@@ -503,6 +503,10 @@ class YarnOutcome(models.Model):
     )
 
     outcome_bags = models.PositiveIntegerField(default=0)
+    outcome_cones = models.PositiveIntegerField(
+        default=0,
+        help_text="Additional loose cones dispatched alongside complete bags"
+    )
     outcome_cones_per_bag = models.PositiveIntegerField(default=0)
 
     outcome_weight_per_bag_kg = models.DecimalField(
@@ -713,18 +717,23 @@ class YarnOutcome(models.Model):
         if self.pk and hasattr(self, "items") and self.items.exists():
             item_agg = self.items.aggregate(
                 total_bags=models.Sum("bags"),
+                total_cones=models.Sum("cones"),
                 total_kg=models.Sum("weight_kg"),
                 total_lb=models.Sum("weight_lb"),
             )
             self.outcome_bags = item_agg["total_bags"] or 0
+            self.outcome_cones = item_agg["total_cones"] or 0
             standard_kg = item_agg["total_kg"] or Decimal("0.000000")
             standard_lb = item_agg["total_lb"] or Decimal("0.000000")
             if self.outcome_bags > 0:
                 self.outcome_weight_per_bag_kg = (standard_kg / Decimal(str(self.outcome_bags))).quantize(Decimal("0.000001"))
         else:
             outcome_bags = Decimal(str(self.outcome_bags or 0))
+            outcome_cones = Decimal(str(self.outcome_cones or 0))
+            cpb = Decimal(str(self.outcome_cones_per_bag or 0))
             weight_per_bag = Decimal(str(self.outcome_weight_per_bag_kg or 0))
-            standard_kg = outcome_bags * weight_per_bag
+            weight_per_cone = (weight_per_bag / cpb) if cpb > 0 else Decimal("0.000000")
+            standard_kg = (outcome_bags * weight_per_bag) + (outcome_cones * weight_per_cone)
             standard_lb = standard_kg * LB_PER_KG
 
         # Aggregate B-grade items if present
@@ -822,12 +831,14 @@ class YarnOutcome(models.Model):
                     yarn_outcome=self,
                     yarn_intake=intake,
                     bags=self.outcome_bags,
+                    cones=self.outcome_cones or 0,
                     cones_per_bag=self.outcome_cones_per_bag or intake.cones_per_bag,
                     weight_per_bag_kg=self.outcome_weight_per_bag_kg or intake.weight_per_bag_kg,
                 )
                 self.calculate_outcome_fields()
                 super().save(update_fields=[
                     "outcome_bags",
+                    "outcome_cones",
                     "outcome_weight_kg",
                     "outcome_weight_lb",
                     "outcome_weight_per_bag_kg",
@@ -888,7 +899,7 @@ class YarnOutcome(models.Model):
     def total_set_cones(self):
         """Total cones available for the sizing set."""
         cpb = self.outcome_cones_per_bag or 24
-        dispatched_cones = (self.outcome_bags or 0) * cpb
+        dispatched_cones = (self.outcome_bags or 0) * cpb + (self.outcome_cones or 0)
         merged_cones = (self.merged_sizing_bags or 0) * cpb + (self.merged_sizing_cones or 0)
         return dispatched_cones + merged_cones
 
@@ -970,6 +981,10 @@ class YarnOutcomeItem(models.Model):
         default=0,
         help_text="Number of bags dispatched from this intake"
     )
+    cones = models.PositiveIntegerField(
+        default=0,
+        help_text="Additional loose cones dispatched from this intake"
+    )
     cones_per_bag = models.PositiveIntegerField(
         default=0,
         help_text="Cones per bag for this intake at dispatch time"
@@ -1002,8 +1017,11 @@ class YarnOutcomeItem(models.Model):
 
     def calculate_weights(self):
         bags_dec = Decimal(str(self.bags or 0))
+        cones_dec = Decimal(str(self.cones or 0))
+        cpb_dec = Decimal(str(self.cones_per_bag or 0))
         wpb_dec = Decimal(str(self.weight_per_bag_kg or 0))
-        self.weight_kg = (bags_dec * wpb_dec).quantize(Decimal("0.000001"))
+        wpc_dec = (wpb_dec / cpb_dec) if cpb_dec > 0 else Decimal("0.000000")
+        self.weight_kg = ((bags_dec * wpb_dec) + (cones_dec * wpc_dec)).quantize(Decimal("0.000001"))
         self.weight_lb = (self.weight_kg * LB_PER_KG).quantize(Decimal("0.000001"))
 
     def save(self, *args, **kwargs):

@@ -229,6 +229,16 @@ MODULE_PERMISSIONS = [
         ]
     },
     {
+        "module": "expenses",
+        "name": "Expenses",
+        "permissions": [
+            {"code": "expense.view", "name": "View Expenses", "description": "View factory expenses including bills, oil, store, and other expenses"},
+            {"code": "expense.add", "name": "Record Expense", "description": "Record new factory expense entries"},
+            {"code": "expense.edit", "name": "Edit Expense", "description": "Modify existing factory expense entries"},
+            {"code": "expense.delete", "name": "Delete Expense", "description": "Delete factory expense entries"},
+        ]
+    },
+    {
         "module": "inventory",
         "name": "Inventory",
         "permissions": [

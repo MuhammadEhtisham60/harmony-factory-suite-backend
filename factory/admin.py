@@ -16,5 +16,6 @@ import factory.yarn.sizing.admin  # noqa: F401
 import factory.yarn.warping.admin  # noqa: F401
 import factory.cloth.admin  # noqa: F401
 import factory.bank_account.admin  # noqa: F401
+import factory.expense.admin  # noqa: F401
 import factory.inventory.admin  # noqa: F401
 

@@ -103,19 +103,21 @@ def calculate_stock_aggregates(stock):
         total_intake_rate = intake_agg["total_rate"]
 
     outcome_cone_expr = ExpressionWrapper(
-        F("outcome_bags") * F("outcome_cones_per_bag"),
+        F("outcome_bags") * F("outcome_cones_per_bag") + F("outcome_cones"),
         output_field=IntegerField()
     )
     outcome_agg = stock.outcomes.annotate(
         calc_cones=outcome_cone_expr
     ).aggregate(
         total_bags=Sum("outcome_bags"),
+        total_loose_cones=Sum("outcome_cones"),
         total_cones=Sum("calc_cones"),
         total_weight_kg=Sum("outcome_weight_kg"),
         total_weight_lb=Sum("outcome_weight_lb"),
     )
 
     total_outcome_bags = outcome_agg["total_bags"] or 0
+    total_outcome_loose_cones = outcome_agg["total_loose_cones"] or 0
     total_outcome_cones = outcome_agg["total_cones"] or 0
     total_outcome_weight_kg = outcome_agg["total_weight_kg"] or Decimal("0.000000")
     total_outcome_weight_lb = outcome_agg["total_weight_lb"] or Decimal("0.000000")
@@ -146,8 +148,11 @@ def calculate_stock_aggregates(stock):
     return_weight_kg = (total_return_bags * avg_weight_per_bag) + measured_cones_weight_kg + (unmeasured_return_cones * avg_weight_per_cone)
     return_weight_lb = return_weight_kg * LB_PER_KG
 
-    available_boxes = max(0, total_intake_bags - total_outcome_bags + int(total_return_bags))
     available_cones = max(0, total_intake_cones - total_outcome_cones + int(total_return_cones + (total_return_bags * avg_cones_per_bag)))
+    if total_outcome_loose_cones > 0 and avg_cones_per_bag > 0:
+        available_boxes = max(0, int(Decimal(str(available_cones)) // avg_cones_per_bag))
+    else:
+        available_boxes = max(0, total_intake_bags - total_outcome_bags + int(total_return_bags))
     available_weight_kg = max(Decimal("0.000000"), total_intake_weight_kg - total_outcome_weight_kg + return_weight_kg)
     # Use standard project conversion constant for exact precision
     available_weight_lb = available_weight_kg * LB_PER_KG

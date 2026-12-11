@@ -47,11 +47,13 @@ def recalculate_yarn_intake_stock(intake):
     # Outcomes from items (all dispatches are modeled via YarnOutcomeItem)
     item_agg = YarnOutcomeItem.objects.filter(yarn_intake=intake).aggregate(
         total_bags=Sum("bags"),
+        total_cones=Sum("cones"),
         total_weight_kg=Sum("weight_kg"),
         total_weight_lb=Sum("weight_lb"),
     )
 
     total_outcome_bags = item_agg["total_bags"] or 0
+    total_outcome_loose_cones = item_agg["total_cones"] or 0
     total_outcome_weight_kg = item_agg["total_weight_kg"] or Decimal("0.000000")
     total_outcome_weight_lb = item_agg["total_weight_lb"] or Decimal("0.000000")
 
@@ -102,21 +104,21 @@ def recalculate_yarn_intake_stock(intake):
     return_total_rate = (return_weight_lb * rate_per_lb).quantize(Decimal("0.000001"))
     outcome_total_rate = (total_outcome_weight_lb * rate_per_lb).quantize(Decimal("0.000001"))
 
-    rem_bags_calc = Decimal(str(intake.bags)) - Decimal(str(total_outcome_bags)) + total_return_bags
-    intake.remaining_bags = int(rem_bags_calc) if rem_bags_calc >= 0 else 0
-
     if cones_per_bag > 0:
         total_intake_cones = Decimal(str(intake.bags)) * cones_per_bag
-        total_outcome_cones = Decimal(str(total_outcome_bags)) * cones_per_bag
+        total_outcome_cones = (Decimal(str(total_outcome_bags)) * cones_per_bag) + Decimal(str(total_outcome_loose_cones))
         rem_cones_calc = total_intake_cones - total_outcome_cones + (total_return_bags * cones_per_bag) + total_return_cones
         intake.remaining_cones = int(rem_cones_calc) if rem_cones_calc >= 0 else 0
+        intake.remaining_bags = int(intake.remaining_cones // int(cones_per_bag))
     else:
+        rem_bags_calc = Decimal(str(intake.bags)) - Decimal(str(total_outcome_bags)) + total_return_bags
+        intake.remaining_bags = int(rem_bags_calc) if rem_bags_calc >= 0 else 0
         intake.remaining_cones = 0
 
     rem_weight_kg_calc = Decimal(str(intake.net_weight_kg)) - total_outcome_weight_kg + return_weight_kg
     intake.remaining_weight_kg = rem_weight_kg_calc if rem_weight_kg_calc > Decimal("0.000000") else Decimal("0.000000")
 
-    if intake.remaining_bags > 0 and intake.remaining_weight_kg > Decimal("0.000000"):
+    if (intake.remaining_bags > 0 or intake.remaining_cones > 0) and intake.remaining_weight_kg > Decimal("0.000000"):
         intake.remaining_weight_lb = intake.remaining_weight_kg * LB_PER_KG
         intake.remaining_total_rate = (intake.remaining_weight_lb * rate_per_lb).quantize(Decimal("0.000001"))
     else:
