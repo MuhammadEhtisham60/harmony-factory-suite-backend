@@ -641,9 +641,13 @@ def dismount_beam_loading(
             "updated_at",
         ])
 
-        # Release Beam and Loom (persist remaining length if beam was dismounted unfinished)
-        beam.status = Beam.StatusChoices.AVAILABLE
-        beam.length = None if is_beam_finished else final_remaining_beam_length
+        # Release Beam and Loom:
+        # - If finished (or 0m remaining): mark beam Available and release SizingBeamAssignment.
+        # - If NOT finished with remaining yarn > 0: keep beam Loaded with remaining length
+        #   so it reappears in Available Sets ready to mount on a loom again.
+        has_remaining_yarn = (not is_beam_finished) and (final_remaining_beam_length > Decimal("0"))
+        beam.status = Beam.StatusChoices.LOADED if has_remaining_yarn else Beam.StatusChoices.AVAILABLE
+        beam.length = final_remaining_beam_length if has_remaining_yarn else None
         beam.updated_by = user
         beam.save(update_fields=["status", "length", "updated_by", "updated_at"])
 
@@ -651,16 +655,36 @@ def dismount_beam_loading(
         loom.updated_by = user
         loom.save(update_fields=["status", "updated_by", "updated_at"])
 
-        # Release SizingBeamAssignment
+        # Update / release SizingBeamAssignment
         from factory.yarn.sizing.models import SizingBeamAssignment
-        active_sba_list = SizingBeamAssignment.objects.filter(
-            beam=beam
-        ).exclude(status=SizingBeamAssignment.StatusChoices.RELEASED)
-        for sba in active_sba_list:
-            sba.status = SizingBeamAssignment.StatusChoices.RELEASED
-            sba.released_at = timezone.now()
-            sba.updated_by = user
-            sba.save(update_fields=["status", "released_at", "updated_by", "updated_at"])
+        if has_remaining_yarn:
+            yo = getattr(loading.sizing_outcome, "yarn_outcome", None) if loading.sizing_outcome else None
+            sba_qs = SizingBeamAssignment.objects.filter(beam=beam)
+            if yo is not None:
+                sba_qs = sba_qs.filter(yarn_outcome=yo)
+            target_sba = sba_qs.order_by("-id").first()
+            if target_sba:
+                len_map = dict(target_sba.beam_yarn_length) if isinstance(target_sba.beam_yarn_length, dict) else {}
+                len_map[str(beam.id)] = float(final_remaining_beam_length)
+                target_sba.beam_yarn_length = len_map
+                target_sba.status = SizingBeamAssignment.StatusChoices.RECEIVED
+                target_sba.released_at = None
+                target_sba.updated_by = user
+                target_sba.save(update_fields=["beam_yarn_length", "status", "released_at", "updated_by", "updated_at"])
+        else:
+            active_sba_list = SizingBeamAssignment.objects.filter(
+                beam=beam
+            ).exclude(status=SizingBeamAssignment.StatusChoices.RELEASED)
+            for sba in active_sba_list:
+                # Only release the assignment if no other attached beam still has remaining yarn (LOADED / IN_PRODUCTION)
+                other_active_beams = sba.beam.exclude(id=beam.id).filter(
+                    status__in=[Beam.StatusChoices.LOADED, Beam.StatusChoices.IN_PRODUCTION]
+                ).exists()
+                if not other_active_beams:
+                    sba.status = SizingBeamAssignment.StatusChoices.RELEASED
+                    sba.released_at = timezone.now()
+                    sba.updated_by = user
+                    sba.save(update_fields=["status", "released_at", "updated_by", "updated_at"])
 
         log_activity(
             request=request,

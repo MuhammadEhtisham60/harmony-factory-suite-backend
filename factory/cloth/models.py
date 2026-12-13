@@ -13,7 +13,7 @@ from decimal import Decimal
 from django.db import models
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db.models import Sum
+from django.db.models import Max, Sum
 from django.utils import timezone
 
 
@@ -170,6 +170,14 @@ class ClothPatch(models.Model):
         help_text="Unique patch identifier (e.g. PATCH-2026-0001)"
     )
 
+    serial_number = models.PositiveIntegerField(
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Unique sequential cut patch number across all patches (1, 2, 3, ...)"
+    )
+
     cloth_name = models.ForeignKey(
         ClothName,
         on_delete=models.PROTECT,
@@ -305,6 +313,12 @@ class ClothPatch(models.Model):
             models.Index(fields=["cloth_name"], name="factory_cp_cn_idx"),
             models.Index(fields=["patch_date"], name="factory_cp_date_idx"),
         ]
+
+    def save(self, *args, **kwargs):
+        if self.serial_number is None:
+            max_serial = ClothPatch.objects.aggregate(m=Max("serial_number"))["m"] or 0
+            self.serial_number = max_serial + 1
+        super().save(*args, **kwargs)
 
     def __str__(self):
         cloth_title = self.cloth_name.name if self.cloth_name else "Unknown"

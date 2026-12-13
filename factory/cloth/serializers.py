@@ -178,6 +178,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     """
     patchNumber = serializers.CharField(source="patch_number")
     patch_number = serializers.CharField(required=False)
+    serialNumber = serializers.IntegerField(source="serial_number", read_only=True)
+    serial_number = serializers.IntegerField(read_only=True)
 
     clothName = serializers.SerializerMethodField()
     cloth_name = serializers.PrimaryKeyRelatedField(
@@ -293,6 +295,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "set_no",
             "patchNumber",
             "patch_number",
+            "serialNumber",
+            "serial_number",
             "clothName",
             "cloth_name",
             "clothNameId",
@@ -360,6 +364,8 @@ class ClothPatchSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "serialNumber",
+            "serial_number",
             "status",
             "parentPatch",
             "parent_patch",
@@ -980,6 +986,8 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
 
     patchNumber = serializers.SerializerMethodField()
     patch_number = serializers.SerializerMethodField()
+    serialNumber = serializers.IntegerField(source="cloth_patch.serial_number", read_only=True, default=None)
+    serial_number = serializers.IntegerField(source="cloth_patch.serial_number", read_only=True, default=None)
 
     patchProductiveLength = serializers.SerializerMethodField()
     patch_productive_length = serializers.SerializerMethodField()
@@ -1035,6 +1043,8 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "cloth_patch",
             "patchNumber",
             "patch_number",
+            "serialNumber",
+            "serial_number",
             "patchStatus",
             "patch_status",
             "patchProductiveLength",
@@ -1072,6 +1082,8 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "cloth_name",
             "patchNumber",
             "patch_number",
+            "serialNumber",
+            "serial_number",
             "patchProductiveLength",
             "patch_productive_length",
             "createdAt",
@@ -1299,6 +1311,8 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
 
     patchNumber = serializers.SerializerMethodField()
     patch_number = serializers.SerializerMethodField()
+    serialNumber = serializers.IntegerField(source="cloth_patch.serial_number", read_only=True, default=None)
+    serial_number = serializers.IntegerField(source="cloth_patch.serial_number", read_only=True, default=None)
 
     patchProductiveLength = serializers.SerializerMethodField()
     patch_productive_length = serializers.SerializerMethodField()
@@ -1345,6 +1359,8 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
             "cloth_patch",
             "patchNumber",
             "patch_number",
+            "serialNumber",
+            "serial_number",
             "patchStatus",
             "patch_status",
             "patchProductiveLength",
@@ -1375,6 +1391,8 @@ class DefectedClothStockSerializer(serializers.ModelSerializer):
             "cloth_name",
             "patchNumber",
             "patch_number",
+            "serialNumber",
+            "serial_number",
             "patchProductiveLength",
             "patch_productive_length",
             "createdAt",

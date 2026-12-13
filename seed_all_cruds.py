@@ -21,6 +21,7 @@ from audit_logs.models import ActivityLog
 from audit_logs.utils import log_activity
 
 from factory.bank_account.models import BankAccount, BankTransaction
+from factory.expense.models import Expense
 from factory.purchase.supplier.models import Supplier, SupplierBankAccount
 from factory.sales.customer.models import Customer, CustomerBankAccount
 from factory.sales.customer_ledger.models import ClothSale, ClothCustomerPayment
@@ -970,6 +971,29 @@ def main():
                 reference_number=f"SALPAY-{idx:03d}",
                 notes=f"Salary disbursement to {wname}",
                 user=user,
+            )
+
+        # 20. Factory Expenses (5 records)
+        expense_specs = [
+            ("FESCO Industrial Electricity Bill", Expense.Category.BILLS, Decimal("185000.00"), Expense.PaymentMethod.BANK_TRANSFER, "FESCO Faisalabad", "BILL-ELC-001"),
+            ("SNGPL Gas Utility Bill", Expense.Category.BILLS, Decimal("64500.00"), Expense.PaymentMethod.BANK_TRANSFER, "SNGPL Regional Office", "BILL-GAS-002"),
+            ("Air-Jet Loom Gear & Spindle Oil", Expense.Category.OIL_EXPENSE, Decimal("42000.00"), Expense.PaymentMethod.CASH, "Shell Industrial Lubricants", "OIL-INV-003"),
+            ("Heald Wires & Reed Cleaning Store", Expense.Category.STORE_EXPENSE, Decimal("28500.00"), Expense.PaymentMethod.ONLINE, "Faisalabad Mill Store", "STR-INV-004"),
+            ("Generator Diesel & Shed Maintenance", Expense.Category.OTHER, Decimal("35000.00"), Expense.PaymentMethod.CASH, "PSO Fleet Station", "OTH-VCH-005"),
+        ]
+        for idx, (title, cat, amt, method, paid_to, ref_no) in enumerate(expense_specs):
+            Expense.objects.create(
+                title=title,
+                category=cat,
+                amount=amt,
+                date=today - timedelta(days=6 - idx),
+                payment_method=method,
+                bank_account=banks[idx] if method != Expense.PaymentMethod.CASH else None,
+                paid_to=paid_to,
+                reference_number=ref_no,
+                notes=f"Factory operational expense — {title}",
+                created_by=user,
+                updated_by=user,
             )
 
         # Ensure audit log has plenty of records

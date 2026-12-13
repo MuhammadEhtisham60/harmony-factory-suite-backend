@@ -465,6 +465,8 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
 
     # Flat convenience fields
     setNo = serializers.SerializerMethodField()
+    billNumber = serializers.SerializerMethodField()
+    bill_number = serializers.SerializerMethodField()
     beamNumber = serializers.SerializerMethodField()
     loomNumber = serializers.SerializerMethodField()
     loomCode = serializers.SerializerMethodField()
@@ -710,6 +712,8 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             "loomNumber",
             "loomDetail",
             "setNo",
+            "billNumber",
+            "bill_number",
             "warpCount",
             "warp_count",
             "weftCount",
@@ -778,6 +782,8 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             "id",
             "status",
             "setNo",
+            "billNumber",
+            "bill_number",
             "beamNumber",
             "loomCode",
             "loomNumber",
@@ -816,6 +822,14 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
     def get_setNo(self, obj):
         return obj.sizing_outcome.set_no if obj.sizing_outcome else ""
 
+    def get_billNumber(self, obj):
+        if obj.sizing_outcome:
+            return obj.sizing_outcome.bill_number or obj.sizing_outcome.set_bill or ""
+        return ""
+
+    def get_bill_number(self, obj):
+        return self.get_billNumber(obj)
+
     def get_beamNumber(self, obj):
         return obj.beam.beam_number if obj.beam else ""
 
@@ -830,6 +844,8 @@ class BeamLoadingSerializer(serializers.ModelSerializer):
             return {
                 "id": obj.sizing_outcome.id,
                 "setNo": obj.sizing_outcome.set_no,
+                "billNumber": obj.sizing_outcome.bill_number or obj.sizing_outcome.set_bill or "",
+                "setBill": obj.sizing_outcome.set_bill or obj.sizing_outcome.bill_number or "",
                 "sizingName": obj.sizing_outcome.sizing_name,
                 "outcomeDate": obj.sizing_outcome.outcome_date,
                 "ratePerLb": self.get_ratePerLb(obj),

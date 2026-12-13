@@ -38,6 +38,7 @@ class LoomListSerializer(serializers.ModelSerializer):
             "currentBeamNo",
             "currentLoadingId",
             "currentSetNo",
+            "currentBillNo",
             "clothQuality",
             "clothName",
             "beamLength",
@@ -53,6 +54,7 @@ class LoomListSerializer(serializers.ModelSerializer):
     currentBeamNo = serializers.SerializerMethodField()
     currentLoadingId = serializers.SerializerMethodField()
     currentSetNo = serializers.SerializerMethodField()
+    currentBillNo = serializers.SerializerMethodField()
     clothQuality = serializers.SerializerMethodField()
     clothName = serializers.SerializerMethodField()
     beamLength = serializers.SerializerMethodField()
@@ -87,6 +89,12 @@ class LoomListSerializer(serializers.ModelSerializer):
     def get_currentSetNo(self, obj):
         loading = self._get_active_loading(obj)
         return loading.sizing_outcome.set_no if loading and loading.sizing_outcome else ""
+
+    def get_currentBillNo(self, obj):
+        loading = self._get_active_loading(obj)
+        if loading and loading.sizing_outcome:
+            return loading.sizing_outcome.bill_number or loading.sizing_outcome.set_bill or ""
+        return ""
 
     def get_clothQuality(self, obj):
         loading = self._get_active_loading(obj)
@@ -196,6 +204,7 @@ class LoomDetailSerializer(serializers.ModelSerializer):
             "currentBeamNo",
             "currentLoadingId",
             "currentSetNo",
+            "currentBillNo",
             "clothQuality",
             "clothName",
             "beamLength",
@@ -212,6 +221,7 @@ class LoomDetailSerializer(serializers.ModelSerializer):
     currentBeamNo = serializers.SerializerMethodField()
     currentLoadingId = serializers.SerializerMethodField()
     currentSetNo = serializers.SerializerMethodField()
+    currentBillNo = serializers.SerializerMethodField()
     clothQuality = serializers.SerializerMethodField()
     clothName = serializers.SerializerMethodField()
     beamLength = serializers.SerializerMethodField()
@@ -246,6 +256,12 @@ class LoomDetailSerializer(serializers.ModelSerializer):
     def get_currentSetNo(self, obj):
         loading = self._get_active_loading(obj)
         return loading.sizing_outcome.set_no if loading and loading.sizing_outcome else ""
+
+    def get_currentBillNo(self, obj):
+        loading = self._get_active_loading(obj)
+        if loading and loading.sizing_outcome:
+            return loading.sizing_outcome.bill_number or loading.sizing_outcome.set_bill or ""
+        return ""
 
     def get_clothQuality(self, obj):
         loading = self._get_active_loading(obj)
