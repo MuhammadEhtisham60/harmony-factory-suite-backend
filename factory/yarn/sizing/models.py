@@ -637,14 +637,14 @@ class SizingOutcome(models.Model):
 
     @property
     def total_beams(self):
-        # Return count of beam assignments or beam loadings
-        if self.pk and hasattr(self, "beam_loadings") and self.beam_loadings.exists():
-            return self.beam_loadings.count()
+        # Return count of distinct physical beams assigned to this sizing set
         if self.yarn_outcome_id:
             from factory.beam.models import Beam
             count = Beam.objects.filter(sizing_assignments__yarn_outcome_id=self.yarn_outcome_id).distinct().count()
             if count > 0:
                 return count
+        if self.pk and hasattr(self, "beam_loadings") and self.beam_loadings.exists():
+            return self.beam_loadings.values("beam_id").distinct().count()
         return 0
 
 
