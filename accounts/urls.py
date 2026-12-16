@@ -8,6 +8,9 @@ from .views import (
     LoginView,
     LogoutView,
     CurrentUserView,
+    ForgotPasswordSendOTPView,
+    ForgotPasswordVerifyOTPView,
+    ForgotPasswordResetView,
     UserStatsView,
     UserListCreateView,
     UserDetailView,
@@ -24,6 +27,9 @@ urlpatterns = [
     path('auth/refresh/', SafeTokenRefreshView.as_view(), name='auth-token-refresh'),
     path('auth/logout/', LogoutView.as_view(), name='auth-logout'),
     path('auth/me/', CurrentUserView.as_view(), name='auth-me'),
+    path('auth/forgot-password/send-otp/', ForgotPasswordSendOTPView.as_view(), name='auth-forgot-send-otp'),
+    path('auth/forgot-password/verify-otp/', ForgotPasswordVerifyOTPView.as_view(), name='auth-forgot-verify-otp'),
+    path('auth/forgot-password/reset-password/', ForgotPasswordResetView.as_view(), name='auth-forgot-reset-password'),
 
     # User Management Endpoints
     path('users/stats/', UserStatsView.as_view(), name='users-stats'),

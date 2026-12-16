@@ -271,3 +271,31 @@ class AdminPasswordResetSerializer(serializers.Serializer):
 class LoginSerializer(serializers.Serializer):
     username = serializers.CharField(required=True)
     password = serializers.CharField(required=True, write_only=True)
+
+
+class ForgotPasswordSendOTPSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True)
+
+
+class ForgotPasswordVerifyOTPSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True)
+    otp = serializers.CharField(required=True, min_length=6, max_length=6)
+
+
+class ForgotPasswordResetSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True)
+    otp = serializers.CharField(required=True, min_length=6, max_length=6)
+    newPassword = serializers.CharField(min_length=6, required=False, write_only=True)
+    new_password = serializers.CharField(min_length=6, required=False, write_only=True)
+    confirmPassword = serializers.CharField(required=False, write_only=True)
+    confirm_password = serializers.CharField(required=False, write_only=True)
+
+    def validate(self, attrs):
+        password = attrs.get('newPassword') or attrs.get('new_password')
+        if not password:
+            raise serializers.ValidationError({"newPassword": ["New password is required."]})
+        confirm = attrs.get('confirmPassword') or attrs.get('confirm_password')
+        if confirm is not None and password != confirm:
+            raise serializers.ValidationError({"confirmPassword": ["Passwords do not match."]})
+        attrs['password'] = password
+        return attrs

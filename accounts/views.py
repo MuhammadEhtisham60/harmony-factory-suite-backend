@@ -2,6 +2,12 @@
 Views for Authentication, User Management, and Roles & Permissions modules.
 """
 
+import secrets
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib.auth.hashers import make_password, check_password
+from django.core.mail import send_mail
 from django.db.models import Q
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
@@ -15,7 +21,7 @@ from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.views import TokenRefreshView
 
-from .models import User, Role
+from .models import User, Role, PasswordResetOTP
 from .constants import MODULE_PERMISSIONS
 from .permissions import require_permission
 from .pagination import StandardResultsSetPagination
@@ -28,6 +34,9 @@ from .serializers import (
     UserStatusUpdateSerializer,
     AdminPasswordResetSerializer,
     LoginSerializer,
+    ForgotPasswordSendOTPSerializer,
+    ForgotPasswordVerifyOTPSerializer,
+    ForgotPasswordResetSerializer,
 )
 from audit_logs.utils import log_activity
 
@@ -233,6 +242,265 @@ class CurrentUserView(APIView):
             'data': {
                 'user': serializer.data
             }
+        }, status=status.HTTP_200_OK)
+
+
+def _verify_password_reset_otp(email, otp_code):
+    """
+    Validate the latest unused PasswordResetOTP for an email address.
+    Returns (otp_record, error_response_tuple_or_None).
+    """
+    otp_record = (
+        PasswordResetOTP.objects
+        .filter(email__iexact=email, is_used=False)
+        .select_related('user')
+        .order_by('-created_at')
+        .first()
+    )
+    if not otp_record:
+        return None, (
+            {
+                'success': False,
+                'message': 'No active OTP request found. Please request a new OTP.',
+                'errors': {'otp': ['Invalid or expired OTP.']},
+            },
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    if timezone.now() > otp_record.expires_at:
+        otp_record.is_used = True
+        otp_record.save(update_fields=['is_used'])
+        return None, (
+            {
+                'success': False,
+                'message': 'OTP has expired. Please request a new OTP.',
+                'errors': {'otp': ['OTP has expired.']},
+            },
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    if otp_record.attempts >= 5:
+        otp_record.is_used = True
+        otp_record.save(update_fields=['is_used'])
+        return None, (
+            {
+                'success': False,
+                'message': 'Too many invalid attempts. Please request a new OTP.',
+                'errors': {'otp': ['Maximum verification attempts exceeded.']},
+            },
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+
+    if not check_password(otp_code.strip(), otp_record.otp_hash):
+        otp_record.attempts += 1
+        otp_record.save(update_fields=['attempts'])
+        remaining = max(0, 5 - otp_record.attempts)
+        return None, (
+            {
+                'success': False,
+                'message': f'Invalid OTP code. {remaining} attempt(s) remaining.',
+                'errors': {'otp': ['Invalid OTP code.']},
+            },
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    return otp_record, None
+
+
+class ForgotPasswordSendOTPView(APIView):
+    """
+    POST /api/v1/auth/forgot-password/send-otp/
+    Sends a 6-digit password reset OTP to the registered user's email.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = ForgotPasswordSendOTPSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response({
+                'success': False,
+                'message': 'Please enter a valid email address.',
+                'errors': serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        email = serializer.validated_data['email'].strip().lower()
+        user = User.objects.filter(email__iexact=email).first()
+        if not user:
+            return Response({
+                'success': False,
+                'message': 'No account found with this email address.',
+                'errors': {'email': ['No account found with this email address.']},
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        if user.status != 'Active' or not user.is_active:
+            return Response({
+                'success': False,
+                'message': f'Your account is currently {user.status.lower()}. Please contact administration.',
+                'errors': {'email': [f'Account is {user.status.lower()}.']},
+            }, status=status.HTTP_403_FORBIDDEN)
+
+        # Enforce 30-second resend cooldown
+        recent = (
+            PasswordResetOTP.objects
+            .filter(user=user, is_used=False)
+            .order_by('-created_at')
+            .first()
+        )
+        if recent:
+            elapsed = (timezone.now() - recent.created_at).total_seconds()
+            if elapsed < 30:
+                wait_sec = max(1, int(30 - elapsed))
+                return Response({
+                    'success': False,
+                    'message': f'Please wait {wait_sec} seconds before requesting a new OTP.',
+                    'errors': {'email': [f'Wait {wait_sec}s before resending.']},
+                }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+        if (
+            settings.EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend'
+            and (not settings.EMAIL_HOST_USER or not settings.EMAIL_HOST_PASSWORD)
+        ):
+            return Response({
+                'success': False,
+                'message': 'Email service is not configured on the server. Set EMAIL_HOST_USER and EMAIL_HOST_PASSWORD.',
+            }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        # Invalidate previous unused OTPs and generate a fresh 6-digit code
+        PasswordResetOTP.objects.filter(user=user, is_used=False).update(is_used=True)
+        otp_code = f"{secrets.randbelow(900000) + 100000}"
+        otp_obj = PasswordResetOTP.objects.create(
+            user=user,
+            email=user.email,
+            otp_hash=make_password(otp_code),
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+
+        subject = 'Password Reset OTP - Loom Factory Management'
+        plain_body = (
+            f"Hello {user.username},\n\n"
+            f"Your password reset OTP code is: {otp_code}\n\n"
+            f"This code expires in 10 minutes. If you did not request a password reset, please ignore this email.\n"
+        )
+        html_body = (
+            f"<div style='font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;'>"
+            f"<h2 style='color:#0d254b;margin:0 0 12px;'>Password Reset Request</h2>"
+            f"<p style='color:#475569;font-size:14px;'>Hello <strong>{user.username}</strong>,</p>"
+            f"<p style='color:#475569;font-size:14px;'>Use the following 6-digit OTP to reset your Loom Factory Management password:</p>"
+            f"<div style='margin:20px 0;padding:16px;background:#f1f5f9;border-radius:10px;text-align:center;"
+            f"font-size:28px;font-weight:700;letter-spacing:8px;color:#16489d;font-family:monospace;'>{otp_code}</div>"
+            f"<p style='color:#64748b;font-size:12px;'>This OTP expires in <strong>10 minutes</strong>. "
+            f"If you did not request this, you can safely ignore this email.</p>"
+            f"</div>"
+        )
+
+        try:
+            send_mail(
+                subject=subject,
+                message=plain_body,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                html_message=html_body,
+                fail_silently=False,
+            )
+        except Exception as exc:
+            otp_obj.delete()
+            return Response({
+                'success': False,
+                'message': f'Failed to send OTP email: {str(exc)}',
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        log_activity(
+            request,
+            action='Forgot Password OTP',
+            description=f"Sent password reset OTP to {user.email}.",
+            module='Authentication',
+            status='Success',
+            user=user,
+        )
+
+        return Response({
+            'success': True,
+            'message': f'A 6-digit OTP has been sent to {user.email}.',
+            'data': {
+                'email': user.email,
+                'expiresInMinutes': 10,
+            },
+        }, status=status.HTTP_200_OK)
+
+
+class ForgotPasswordVerifyOTPView(APIView):
+    """
+    POST /api/v1/auth/forgot-password/verify-otp/
+    Verifies a 6-digit OTP before setting a new password.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = ForgotPasswordVerifyOTPSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response({
+                'success': False,
+                'message': 'Please enter your email and 6-digit OTP.',
+                'errors': serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        email = serializer.validated_data['email'].strip().lower()
+        otp_code = serializer.validated_data['otp']
+        otp_record, err = _verify_password_reset_otp(email, otp_code)
+        if err:
+            payload, code = err
+            return Response(payload, status=code)
+
+        return Response({
+            'success': True,
+            'message': 'OTP verified. You may now set your new password.',
+        }, status=status.HTTP_200_OK)
+
+
+class ForgotPasswordResetView(APIView):
+    """
+    POST /api/v1/auth/forgot-password/reset-password/
+    Verifies the OTP and sets the user's new password.
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = ForgotPasswordResetSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response({
+                'success': False,
+                'message': 'Validation error.',
+                'errors': serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        email = serializer.validated_data['email'].strip().lower()
+        otp_code = serializer.validated_data['otp']
+        new_password = serializer.validated_data['password']
+
+        otp_record, err = _verify_password_reset_otp(email, otp_code)
+        if err:
+            payload, code = err
+            return Response(payload, status=code)
+
+        user = otp_record.user
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+
+        otp_record.is_used = True
+        otp_record.save(update_fields=['is_used'])
+
+        log_activity(
+            request,
+            action='Reset Password',
+            description=f"@{user.username} reset password via email OTP.",
+            module='Authentication',
+            status='Success',
+            user=user,
+        )
+
+        return Response({
+            'success': True,
+            'message': 'Password reset successful. You can now log in with your new password.',
         }, status=status.HTTP_200_OK)
 
 

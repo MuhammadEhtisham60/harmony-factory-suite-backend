@@ -190,3 +190,29 @@ class User(AbstractUser):
             if self._expand_perm_aliases(granted).intersection(required_aliases):
                 return True
         return False
+
+
+class PasswordResetOTP(models.Model):
+    """
+    Stores hashed 6-digit OTPs for self-service password reset via email.
+    """
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='password_reset_otps'
+    )
+    email = models.EmailField()
+    otp_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False)
+    attempts = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['email', 'is_used', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"OTP for {self.email} (used={self.is_used})"
