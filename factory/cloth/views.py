@@ -913,8 +913,14 @@ class ClothOutgoingViewSet(ModelViewSet):
     """
     queryset = (
         ClothOutgoing.objects
-        .select_related("cloth_name", "customer", "created_by", "updated_by")
-        .prefetch_related("items", "items__cloth_patch")
+        .select_related("cloth_name", "customer", "cloth_sale", "created_by", "updated_by")
+        .prefetch_related(
+            "items",
+            "items__cloth_patch",
+            "items__cloth_patch__beam_loading",
+            "items__cloth_patch__beam_loading__sizing_outcome",
+            "items__cloth_patch__beam_loading__sizing_outcome__yarn_outcome",
+        )
         .all()
     )
     serializer_class = ClothOutgoingSerializer

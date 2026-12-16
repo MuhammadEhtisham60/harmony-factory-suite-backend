@@ -1760,6 +1760,14 @@ class ClothOutgoingItemSerializer(serializers.ModelSerializer):
     unit_cost_per_meter = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
     totalCost = serializers.DecimalField(source="total_cost", max_digits=18, decimal_places=6, read_only=True)
     total_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
+    expenseCostPerMeter = serializers.SerializerMethodField()
+    expenseCost = serializers.SerializerMethodField()
+    unitCostWithExpensePerMeter = serializers.SerializerMethodField()
+    totalCostWithExpense = serializers.SerializerMethodField()
+    expenseSourceMonth = serializers.SerializerMethodField()
+    sellingAmount = serializers.SerializerMethodField()
+    profit = serializers.SerializerMethodField()
+    netProfit = serializers.SerializerMethodField()
 
     class Meta:
         model = ClothOutgoingItem
@@ -1784,7 +1792,92 @@ class ClothOutgoingItemSerializer(serializers.ModelSerializer):
             "unit_cost_per_meter",
             "totalCost",
             "total_cost",
+            "expenseCostPerMeter",
+            "expenseCost",
+            "unitCostWithExpensePerMeter",
+            "totalCostWithExpense",
+            "expenseSourceMonth",
+            "sellingAmount",
+            "profit",
+            "netProfit",
         ]
+
+    def _get_item_metrics(self, obj):
+        cache = self.context.setdefault("_outgoing_item_metrics_cache", {})
+        if obj.id in cache:
+            return cache[obj.id]
+        meters = Decimal(str(obj.meters or 0))
+        base_unit = Decimal(str(obj.unit_cost_per_meter or 0))
+        base_total = Decimal(str(obj.total_cost or 0))
+        patch = getattr(obj, "cloth_patch", None)
+        if base_total <= Decimal("0") and patch and meters > Decimal("0"):
+            base_unit = resolve_patch_clean_unit_cost_per_meter(patch)
+            base_total = (base_unit * meters).quantize(Decimal("0.000001"))
+
+        exp_unit = Decimal("0.000000")
+        exp_total = Decimal("0.000000")
+        src_month = ""
+        if patch and meters > Decimal("0"):
+            alloc_map = self.context.get("_expense_alloc_map")
+            if alloc_map is None:
+                from .services import build_month_expense_allocation_map
+                alloc_map = build_month_expense_allocation_map()
+                self.context["_expense_alloc_map"] = alloc_map
+            p_cache = self.context.setdefault("_patch_expense_metrics_cache", {})
+            if patch.id not in p_cache:
+                p_cache[patch.id] = resolve_patch_expense_metrics(patch, alloc_map)
+            pm = p_cache[patch.id]
+            exp_unit = pm["clean_expense_unit_cost_per_meter"]
+            exp_total = (exp_unit * meters).quantize(Decimal("0.000001"))
+            src_month = pm["alloc"]["source_expense_month"]
+
+        tot_unit = (base_unit + exp_unit).quantize(Decimal("0.000000"))
+        tot_cost = (base_total + exp_total).quantize(Decimal("0.000000"))
+        outgoing_obj = getattr(obj, "outgoing", None)
+        sell_rate = Decimal(str(getattr(outgoing_obj, "rate_per_meter", None) or 0))
+        selling_amt = (meters * sell_rate).quantize(Decimal("0.01")) if sell_rate > Decimal("0") and meters > Decimal("0") else None
+        gross_profit = (selling_amt - base_total).quantize(Decimal("0.01")) if selling_amt is not None else None
+        net_profit = (selling_amt - tot_cost).quantize(Decimal("0.01")) if selling_amt is not None else None
+
+        res = {
+            "exp_unit": exp_unit,
+            "exp_total": exp_total,
+            "tot_unit": tot_unit,
+            "tot_cost": tot_cost,
+            "src_month": src_month,
+            "selling_amt": selling_amt,
+            "gross_profit": gross_profit,
+            "net_profit": net_profit,
+        }
+        cache[obj.id] = res
+        return res
+
+    def get_expenseCostPerMeter(self, obj):
+        return str(self._get_item_metrics(obj)["exp_unit"])
+
+    def get_expenseCost(self, obj):
+        return str(self._get_item_metrics(obj)["exp_total"])
+
+    def get_unitCostWithExpensePerMeter(self, obj):
+        return str(self._get_item_metrics(obj)["tot_unit"])
+
+    def get_totalCostWithExpense(self, obj):
+        return str(self._get_item_metrics(obj)["tot_cost"])
+
+    def get_expenseSourceMonth(self, obj):
+        return self._get_item_metrics(obj)["src_month"]
+
+    def get_sellingAmount(self, obj):
+        val = self._get_item_metrics(obj)["selling_amt"]
+        return str(val) if val is not None else None
+
+    def get_profit(self, obj):
+        val = self._get_item_metrics(obj)["gross_profit"]
+        return str(val) if val is not None else None
+
+    def get_netProfit(self, obj):
+        val = self._get_item_metrics(obj)["net_profit"]
+        return str(val) if val is not None else None
 
 
 class ClothOutgoingSerializer(serializers.ModelSerializer):
@@ -1819,6 +1912,21 @@ class ClothOutgoingSerializer(serializers.ModelSerializer):
 
     totalAmount = serializers.DecimalField(source="total_amount", max_digits=18, decimal_places=2, read_only=True)
     total_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+
+    totalProductionCost = serializers.SerializerMethodField()
+    total_production_cost = serializers.SerializerMethodField()
+    avgProductionCostPerMeter = serializers.SerializerMethodField()
+    totalExpenseCost = serializers.SerializerMethodField()
+    total_expense_cost = serializers.SerializerMethodField()
+    totalCostWithExpense = serializers.SerializerMethodField()
+    total_cost_with_expense = serializers.SerializerMethodField()
+    avgTotalCostPerMeterWithExpense = serializers.SerializerMethodField()
+    grossProfit = serializers.SerializerMethodField()
+    gross_profit = serializers.SerializerMethodField()
+    netProfit = serializers.SerializerMethodField()
+    net_profit = serializers.SerializerMethodField()
+    profitMarginPercent = serializers.SerializerMethodField()
+    netProfitMarginPercent = serializers.SerializerMethodField()
 
     paymentType = serializers.CharField(source="payment_type", required=False, default="Cash")
     payment_type = serializers.CharField(required=False, default="Cash")
@@ -1879,6 +1987,20 @@ class ClothOutgoingSerializer(serializers.ModelSerializer):
             "rate_per_meter",
             "totalAmount",
             "total_amount",
+            "totalProductionCost",
+            "total_production_cost",
+            "avgProductionCostPerMeter",
+            "totalExpenseCost",
+            "total_expense_cost",
+            "totalCostWithExpense",
+            "total_cost_with_expense",
+            "avgTotalCostPerMeterWithExpense",
+            "grossProfit",
+            "gross_profit",
+            "netProfit",
+            "net_profit",
+            "profitMarginPercent",
+            "netProfitMarginPercent",
             "paymentType",
             "payment_type",
             "creditDays",
@@ -1911,6 +2033,20 @@ class ClothOutgoingSerializer(serializers.ModelSerializer):
             "total_meters",
             "totalAmount",
             "total_amount",
+            "totalProductionCost",
+            "total_production_cost",
+            "avgProductionCostPerMeter",
+            "totalExpenseCost",
+            "total_expense_cost",
+            "totalCostWithExpense",
+            "total_cost_with_expense",
+            "avgTotalCostPerMeterWithExpense",
+            "grossProfit",
+            "gross_profit",
+            "netProfit",
+            "net_profit",
+            "profitMarginPercent",
+            "netProfitMarginPercent",
             "clothSaleId",
             "cloth_sale_id",
             "clothSaleInvoice",
@@ -1940,6 +2076,128 @@ class ClothOutgoingSerializer(serializers.ModelSerializer):
 
     def get_clothSaleInvoice(self, obj):
         return obj.cloth_sale.invoice_number if obj.cloth_sale else ""
+
+    def _get_cost_and_profit_metrics(self, obj):
+        cache = self.context.setdefault("_outgoing_profit_cache", {})
+        if obj.id in cache:
+            return cache[obj.id]
+
+        total_meters = Decimal(str(obj.total_meters or 0))
+        sell_rate = Decimal(str(obj.rate_per_meter or 0))
+        sell_total = Decimal(str(obj.total_amount or 0))
+        if sell_total <= Decimal("0") and sell_rate > Decimal("0") and total_meters > Decimal("0"):
+            sell_total = (sell_rate * total_meters).quantize(Decimal("0.01"))
+
+        alloc_map = self.context.get("_expense_alloc_map")
+        if alloc_map is None:
+            from .services import build_month_expense_allocation_map
+            alloc_map = build_month_expense_allocation_map()
+            self.context["_expense_alloc_map"] = alloc_map
+        p_cache = self.context.setdefault("_patch_expense_metrics_cache", {})
+
+        base_cost_sum = Decimal("0.000000")
+        exp_cost_sum = Decimal("0.000000")
+        for it in obj.items.all():
+            m = Decimal(str(it.meters or 0))
+            it_base = Decimal(str(it.total_cost or 0))
+            patch = getattr(it, "cloth_patch", None)
+            if it_base <= Decimal("0") and patch and m > Decimal("0"):
+                it_base = (resolve_patch_clean_unit_cost_per_meter(patch) * m).quantize(Decimal("0.000001"))
+            base_cost_sum += it_base
+            if patch and m > Decimal("0"):
+                if patch.id not in p_cache:
+                    p_cache[patch.id] = resolve_patch_expense_metrics(patch, alloc_map)
+                exp_unit = p_cache[patch.id]["clean_expense_unit_cost_per_meter"]
+                exp_cost_sum += (exp_unit * m).quantize(Decimal("0.000001"))
+
+        base_cost_q = base_cost_sum.quantize(Decimal("0.01"))
+        exp_cost_q = exp_cost_sum.quantize(Decimal("0.01"))
+        tot_cost_q = (base_cost_sum + exp_cost_sum).quantize(Decimal("0.01"))
+
+        avg_base_pm = (
+            (base_cost_sum / total_meters).quantize(Decimal("0.000001"))
+            if total_meters > Decimal("0")
+            else Decimal("0.000000")
+        )
+        avg_tot_pm = (
+            ((base_cost_sum + exp_cost_sum) / total_meters).quantize(Decimal("0.000001"))
+            if total_meters > Decimal("0")
+            else Decimal("0.000000")
+        )
+
+        has_sale = sell_total > Decimal("0")
+        gross_profit = (sell_total - base_cost_sum).quantize(Decimal("0.01")) if has_sale else None
+        net_profit = (sell_total - (base_cost_sum + exp_cost_sum)).quantize(Decimal("0.01")) if has_sale else None
+        gross_margin = (
+            ((gross_profit / sell_total) * Decimal("100")).quantize(Decimal("0.01"))
+            if has_sale and gross_profit is not None
+            else None
+        )
+        net_margin = (
+            ((net_profit / sell_total) * Decimal("100")).quantize(Decimal("0.01"))
+            if has_sale and net_profit is not None
+            else None
+        )
+
+        metrics = {
+            "total_production_cost": base_cost_q,
+            "avg_base_pm": avg_base_pm,
+            "total_expense_cost": exp_cost_q,
+            "total_cost_with_expense": tot_cost_q,
+            "avg_tot_pm": avg_tot_pm,
+            "gross_profit": gross_profit,
+            "net_profit": net_profit,
+            "gross_margin": gross_margin,
+            "net_margin": net_margin,
+        }
+        cache[obj.id] = metrics
+        return metrics
+
+    def get_totalProductionCost(self, obj):
+        return str(self._get_cost_and_profit_metrics(obj)["total_production_cost"])
+
+    def get_total_production_cost(self, obj):
+        return self.get_totalProductionCost(obj)
+
+    def get_avgProductionCostPerMeter(self, obj):
+        return str(self._get_cost_and_profit_metrics(obj)["avg_base_pm"])
+
+    def get_totalExpenseCost(self, obj):
+        return str(self._get_cost_and_profit_metrics(obj)["total_expense_cost"])
+
+    def get_total_expense_cost(self, obj):
+        return self.get_totalExpenseCost(obj)
+
+    def get_totalCostWithExpense(self, obj):
+        return str(self._get_cost_and_profit_metrics(obj)["total_cost_with_expense"])
+
+    def get_total_cost_with_expense(self, obj):
+        return self.get_totalCostWithExpense(obj)
+
+    def get_avgTotalCostPerMeterWithExpense(self, obj):
+        return str(self._get_cost_and_profit_metrics(obj)["avg_tot_pm"])
+
+    def get_grossProfit(self, obj):
+        val = self._get_cost_and_profit_metrics(obj)["gross_profit"]
+        return str(val) if val is not None else None
+
+    def get_gross_profit(self, obj):
+        return self.get_grossProfit(obj)
+
+    def get_netProfit(self, obj):
+        val = self._get_cost_and_profit_metrics(obj)["net_profit"]
+        return str(val) if val is not None else None
+
+    def get_net_profit(self, obj):
+        return self.get_netProfit(obj)
+
+    def get_profitMarginPercent(self, obj):
+        val = self._get_cost_and_profit_metrics(obj)["gross_margin"]
+        return str(val) if val is not None else None
+
+    def get_netProfitMarginPercent(self, obj):
+        val = self._get_cost_and_profit_metrics(obj)["net_margin"]
+        return str(val) if val is not None else None
 
     def to_internal_value(self, data):
         data = data.copy() if hasattr(data, "copy") else dict(data)
