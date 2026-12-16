@@ -98,6 +98,7 @@ def _blank_row():
             "sizing_outcome_id": None,
             "set_no": "",
             "set_bill": "",
+            "bill_charges_pending": False,
             "remarks": "",
         }
     )
@@ -137,16 +138,26 @@ def _outcome_row(so):
     lagat_bags = _dec(so.lagat_bags)
     weight_kg_out = lagat_bags * _dec(yo.outcome_weight_per_bag_kg)
 
-    if so.rate_per_kg is not None and so.net_weight_kg is not None:
+    if so.total_rate is not None and _dec(so.total_rate) > ZERO:
+        sizing_charge = _dec(so.total_rate)
+    elif (
+        so.rate_per_kg is not None
+        and so.net_weight_kg is not None
+        and _dec(so.rate_per_kg) > ZERO
+        and _dec(so.net_weight_kg) > ZERO
+    ):
         sizing_charge = _dec(so.rate_per_kg) * _dec(so.net_weight_kg)
     else:
         sizing_charge = _dec(so.total_rate)
 
+    bill_no = (getattr(so, "bill_number", None) or so.set_bill or "").strip()
+    bill_charges_pending = sizing_charge <= ZERO
+
     ref_parts = []
     if so.set_no:
         ref_parts.append(f"Set #{so.set_no}")
-    if so.set_bill:
-        ref_parts.append(f"Bill #{so.set_bill}")
+    if bill_no:
+        ref_parts.append(f"Bill #{bill_no}")
     reference = " / ".join(ref_parts) if ref_parts else f"Sizing outcome #{so.id}"
 
     row = _blank_row()
@@ -164,7 +175,8 @@ def _outcome_row(so):
             "yarn_outcome_id": so.yarn_outcome_id,
             "sizing_outcome_id": so.id,
             "set_no": so.set_no or "",
-            "set_bill": so.set_bill or "",
+            "set_bill": bill_no,
+            "bill_charges_pending": bill_charges_pending,
             "remarks": so.remarks or "",
             "bags_out": lagat_bags,
             "cones_out": _dec(so.lagat_cones),
@@ -461,6 +473,7 @@ def get_main_sizing_ledger(
                 "total_cones_received": ZERO,
                 "total_cones_balance": ZERO,
                 "total_sizings_count": 0,
+                "total_pending_bills_count": 0,
             }
             return [], empty_totals
 
@@ -508,6 +521,7 @@ def get_main_sizing_ledger(
                 payables=Coalesce(Sum(due_expr), Value(Decimal("0"))),
                 charges=Coalesce(Sum("total_rate"), Value(Decimal("0"))),
                 paid=Coalesce(Sum("amount_paid"), Value(Decimal("0"))),
+                pending_bills_count=Count("id", filter=Q(total_rate__isnull=True) | Q(total_rate__lte=Decimal("0"))),
                 tx_count=Count("id"),
             )
         )
@@ -527,6 +541,7 @@ def get_main_sizing_ledger(
             payables=Coalesce(Sum(due_expr), Value(Decimal("0"))),
             charges=Coalesce(Sum("total_rate"), Value(Decimal("0"))),
             paid=Coalesce(Sum("amount_paid"), Value(Decimal("0"))),
+            pending_bills_count=Count("id", filter=Q(total_rate__isnull=True) | Q(total_rate__lte=Decimal("0"))),
         )
 
         tot_boxes_sent = _dec(overall_sent["boxes_sent"])
@@ -535,6 +550,7 @@ def get_main_sizing_ledger(
         tot_payables = _dec(overall_recv["payables"])
         tot_charges = _dec(overall_recv["charges"])
         tot_paid = _dec(overall_recv["paid"])
+        tot_pending_bills = int(overall_recv.get("pending_bills_count") or 0)
 
         tot_cones_sent = _dec(overall_sent["cones_sent"])
         tot_cones_recv = _dec(overall_recv["cones_recv"])
@@ -558,6 +574,7 @@ def get_main_sizing_ledger(
             "total_cones_received": tot_cones_recv,
             "total_cones_balance": tot_cones_bal,
             "total_sizings_count": len(sizing_list),
+            "total_pending_bills_count": tot_pending_bills,
         }
 
         # 4. Assemble per-sizing items
@@ -584,6 +601,7 @@ def get_main_sizing_ledger(
             w_bal = w_sent - w_recv
 
             tx_count = s_sent.get("tx_count", 0) + s_recv.get("tx_count", 0)
+            pending_bills = int(s_recv.get("pending_bills_count") or 0)
 
             sizing_items.append({
                 "id": s.id,
@@ -607,6 +625,7 @@ def get_main_sizing_ledger(
                 "total_cones_received": c_recv,
                 "total_cones_balance": c_bal,
                 "transactions_count": tx_count,
+                "pending_bills_count": pending_bills,
                 "created_at": s.created_at,
                 "updated_at": s.updated_at,
             })
@@ -676,6 +695,7 @@ def get_individual_sizing_ledger_summary(sizing_id, date_from=None, date_to=None
             payables=Coalesce(Sum(due_expr), Value(Decimal("0"))),
             charges=Coalesce(Sum("total_rate"), Value(Decimal("0"))),
             paid=Coalesce(Sum("amount_paid"), Value(Decimal("0"))),
+            pending_bills_count=Count("id", filter=Q(total_rate__isnull=True) | Q(total_rate__lte=Decimal("0"))),
         )
 
         b_sent = _dec(yo_agg["boxes_sent"])
@@ -707,5 +727,6 @@ def get_individual_sizing_ledger_summary(sizing_id, date_from=None, date_to=None
             "total_cones_sent": c_sent,
             "total_cones_received": c_recv,
             "total_cones_balance": c_bal,
+            "pending_bills_count": int(so_agg.get("pending_bills_count") or 0),
         }
 

@@ -214,6 +214,7 @@ class SizingLedgerViewSet(ViewSet):
         response.data["totalBoxesSent"] = exact_str(aggregate_totals["total_boxes_sent"])
         response.data["totalBoxesReceived"] = exact_str(aggregate_totals["total_boxes_received"])
         response.data["totalBoxesBalance"] = exact_str(aggregate_totals["total_boxes_balance"])
+        response.data["totalPendingBillsCount"] = aggregate_totals.get("total_pending_bills_count", 0)
         return response
 
 
@@ -267,6 +268,7 @@ class SizingLedgerViewSet(ViewSet):
             "totalBoxesSent": exact_str(summary_totals["total_boxes_sent"]),
             "totalBoxesReceived": exact_str(summary_totals["total_boxes_received"]),
             "totalBoxesBalance": exact_str(summary_totals["total_boxes_balance"]),
+            "pendingBillsCount": summary_totals.get("pending_bills_count", 0),
             "openingBalance": (
                 BalanceSerializer(opening_balance).data if opening_balance is not None else None
             ),

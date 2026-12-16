@@ -30,6 +30,7 @@ class SizingLedgerRowSerializer(serializers.Serializer):
     sizingOutcomeId = serializers.IntegerField(source="sizing_outcome_id", allow_null=True)
     setNo = serializers.CharField(source="set_no")
     setBill = serializers.CharField(source="set_bill")
+    billChargesPending = serializers.BooleanField(source="bill_charges_pending", required=False, default=False)
 
     # Income (yarn received by the sizing party)
     bagsIn = ExactDecimalField(source="bags_in")
@@ -118,8 +119,10 @@ class MainSizingLedgerItemSerializer(serializers.Serializer):
     totalConesSent = ExactDecimalField(source="total_cones_sent")
     totalConesReceived = ExactDecimalField(source="total_cones_received")
     totalConesBalance = ExactDecimalField(source="total_cones_balance")
+    pendingBillsCount = serializers.IntegerField(source="pending_bills_count", required=False, default=0)
 
     transactionsCount = serializers.IntegerField(source="transactions_count")
+    pendingBillsCount = serializers.IntegerField(source="pending_bills_count", required=False, default=0)
     createdAt = serializers.DateTimeField(source="created_at")
     updatedAt = serializers.DateTimeField(source="updated_at")
 
@@ -139,7 +142,9 @@ class MainSizingLedgerSummarySerializer(serializers.Serializer):
     totalConesSent = ExactDecimalField(source="total_cones_sent")
     totalConesReceived = ExactDecimalField(source="total_cones_received")
     totalConesBalance = ExactDecimalField(source="total_cones_balance")
+    pendingBillsCount = serializers.IntegerField(source="pending_bills_count", required=False, default=0)
     totalSizingsCount = serializers.IntegerField(source="total_sizings_count")
+    totalPendingBillsCount = serializers.IntegerField(source="total_pending_bills_count", required=False, default=0)
 
 
 class SizingDetailSummarySerializer(serializers.Serializer):
@@ -171,4 +176,5 @@ class IndividualSizingSummarySerializer(serializers.Serializer):
     totalConesSent = ExactDecimalField(source="total_cones_sent")
     totalConesReceived = ExactDecimalField(source="total_cones_received")
     totalConesBalance = ExactDecimalField(source="total_cones_balance")
+    pendingBillsCount = serializers.IntegerField(source="pending_bills_count", required=False, default=0)
 

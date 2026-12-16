@@ -575,8 +575,14 @@ class SizingOutcome(models.Model):
             self.total_cones = (self.total_bags_on_sizing * self.bag_packing_cone) + (self.merged_sizing_cones or 0)
         if self.b_grade_cones is not None:
             self.return_b_grade_cones = max(0, (self.b_grade_cones or 0) - (self.consumed_b_grade_cones or 0) - (self.remaining_b_grade_cones or 0))
-        if self.rate_per_kg is not None and self.net_weight_kg is not None:
-            self.total_rate = self.rate_per_kg * self.net_weight_kg
+        if (
+            self.total_rate is None
+            and self.rate_per_kg is not None
+            and self.net_weight_kg is not None
+            and Decimal(str(self.rate_per_kg)) > Decimal("0")
+            and Decimal(str(self.net_weight_kg)) > Decimal("0")
+        ):
+            self.total_rate = Decimal(str(self.rate_per_kg)) * Decimal(str(self.net_weight_kg))
 
         # Calculate amount_due and payment_status preserving full precision
         total = self.total_rate if self.total_rate is not None else Decimal("0.000000")
