@@ -56,6 +56,7 @@ from .services import (
     delete_cloth_outgoing,
     sample_cloth_patch,
     split_cloth_patch,
+    compute_cloth_expense_allocation_report,
 )
 
 
@@ -692,6 +693,29 @@ class ClothStockViewSet(ModelViewSet):
             "message": f"Cloth stock for '{instance.cloth_name.name}' synchronized successfully.",
             "data": serializer.data,
         })
+
+    @action(detail=False, methods=["get"], url_path="expense-cost-allocation")
+    def expense_cost_allocation(self, request):
+        """
+        Daily & Monthly Expense Cost applied onto Fabric Production.
+        For any production month M, previous month (M - 1) Finance Expenses
+        are divided across M's produced cloth meters (falling back to M - 1 meters
+        when M has no production yet).
+        """
+        month_param = (request.query_params.get("month") or "").strip() or None
+        raw_quality = request.query_params.get("cloth_name") or request.query_params.get("quality_id")
+        cloth_name_id = None
+        if raw_quality not in (None, "", "ALL"):
+            try:
+                cloth_name_id = int(raw_quality)
+            except (TypeError, ValueError):
+                raise ValidationError({"cloth_name": "Invalid cloth_name ID."})
+
+        data = compute_cloth_expense_allocation_report(
+            month_str=month_param,
+            cloth_name_id=cloth_name_id,
+        )
+        return Response({"success": True, "data": data})
 
 
 class CleanClothStockViewSet(ModelViewSet):

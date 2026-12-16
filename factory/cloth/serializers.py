@@ -36,6 +36,7 @@ from .services import (
     resolve_patch_unit_cost_per_meter,
     resolve_patch_full_cost,
     resolve_patch_clean_unit_cost_per_meter,
+    resolve_patch_expense_metrics,
     sync_beam_loading_stock_costs,
     sync_patch_clean_stock_costs,
 )
@@ -285,6 +286,15 @@ class ClothPatchSerializer(serializers.ModelSerializer):
     unit_cost_per_meter = serializers.SerializerMethodField()
     totalCost = serializers.SerializerMethodField()
     total_cost = serializers.SerializerMethodField()
+    expenseCostPerMeter = serializers.SerializerMethodField()
+    expense_cost_per_meter = serializers.SerializerMethodField()
+    expenseCost = serializers.SerializerMethodField()
+    expense_cost = serializers.SerializerMethodField()
+    unitCostWithExpensePerMeter = serializers.SerializerMethodField()
+    unit_cost_with_expense_per_meter = serializers.SerializerMethodField()
+    totalCostWithExpense = serializers.SerializerMethodField()
+    total_cost_with_expense = serializers.SerializerMethodField()
+    expenseSourceMonth = serializers.SerializerMethodField()
     setCostBreakdown = serializers.SerializerMethodField()
 
     class Meta:
@@ -353,6 +363,15 @@ class ClothPatchSerializer(serializers.ModelSerializer):
             "unit_cost_per_meter",
             "totalCost",
             "total_cost",
+            "expenseCostPerMeter",
+            "expense_cost_per_meter",
+            "expenseCost",
+            "expense_cost",
+            "unitCostWithExpensePerMeter",
+            "unit_cost_with_expense_per_meter",
+            "totalCostWithExpense",
+            "total_cost_with_expense",
+            "expenseSourceMonth",
             "setCostBreakdown",
             "remarks",
             "createdAt",
@@ -500,6 +519,54 @@ class ClothPatchSerializer(serializers.ModelSerializer):
 
     def get_total_cost(self, obj):
         return self.get_totalCost(obj)
+
+    def _get_expense_metrics(self, obj):
+        alloc_map = self.context.get("_expense_alloc_map")
+        if alloc_map is None:
+            from .services import build_month_expense_allocation_map
+            alloc_map = build_month_expense_allocation_map()
+            self.context["_expense_alloc_map"] = alloc_map
+        cache = self.context.setdefault("_patch_expense_metrics_cache", {})
+        if obj.id not in cache:
+            cache[obj.id] = resolve_patch_expense_metrics(obj, alloc_map)
+        return cache[obj.id]
+
+    def get_expenseCostPerMeter(self, obj):
+        return str(self._get_expense_metrics(obj)["clean_expense_unit_cost_per_meter"])
+
+    def get_expense_cost_per_meter(self, obj):
+        return self.get_expenseCostPerMeter(obj)
+
+    def get_expenseCost(self, obj):
+        avail = self._get_available_decimal(obj)
+        if avail <= Decimal("0"):
+            return "0.000000"
+        return str(self._get_expense_metrics(obj)["expense_cost"])
+
+    def get_expense_cost(self, obj):
+        return self.get_expenseCost(obj)
+
+    def get_unitCostWithExpensePerMeter(self, obj):
+        base_unit = self._get_unit_cost_decimal(obj)
+        exp_unit = self._get_expense_metrics(obj)["clean_expense_unit_cost_per_meter"]
+        return str((base_unit + exp_unit).quantize(Decimal("0.000000")))
+
+    def get_unit_cost_with_expense_per_meter(self, obj):
+        return self.get_unitCostWithExpensePerMeter(obj)
+
+    def get_totalCostWithExpense(self, obj):
+        avail = self._get_available_decimal(obj)
+        if avail <= Decimal("0"):
+            return "0.000000"
+        base_cost = resolve_patch_full_cost(obj)
+        exp_cost = self._get_expense_metrics(obj)["expense_cost"]
+        return str((base_cost + exp_cost).quantize(Decimal("0.000000")))
+
+    def get_total_cost_with_expense(self, obj):
+        return self.get_totalCostWithExpense(obj)
+
+    def get_expenseSourceMonth(self, obj):
+        return self._get_expense_metrics(obj)["alloc"]["source_expense_month"]
 
     def get_setCostBreakdown(self, obj):
         cache = self.context.setdefault("_set_prod_summary_cache", {})
@@ -1001,6 +1068,16 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
     totalCost = serializers.DecimalField(source="total_cost", max_digits=18, decimal_places=6, read_only=True)
     total_cost = serializers.DecimalField(max_digits=18, decimal_places=6, read_only=True)
 
+    expenseCostPerMeter = serializers.SerializerMethodField()
+    expense_cost_per_meter = serializers.SerializerMethodField()
+    expenseCost = serializers.SerializerMethodField()
+    expense_cost = serializers.SerializerMethodField()
+    unitCostWithExpensePerMeter = serializers.SerializerMethodField()
+    unit_cost_with_expense_per_meter = serializers.SerializerMethodField()
+    totalCostWithExpense = serializers.SerializerMethodField()
+    total_cost_with_expense = serializers.SerializerMethodField()
+    expenseSourceMonth = serializers.SerializerMethodField()
+
     patchStatus = serializers.CharField(source="cloth_patch.status", read_only=True)
     patch_status = serializers.CharField(source="cloth_patch.status", read_only=True)
 
@@ -1055,6 +1132,15 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
             "unit_cost_per_meter",
             "totalCost",
             "total_cost",
+            "expenseCostPerMeter",
+            "expense_cost_per_meter",
+            "expenseCost",
+            "expense_cost",
+            "unitCostWithExpensePerMeter",
+            "unit_cost_with_expense_per_meter",
+            "totalCostWithExpense",
+            "total_cost_with_expense",
+            "expenseSourceMonth",
             "weftYarnRatePerLb",
             "weftRatePerMeter",
             "weftCost",
@@ -1154,6 +1240,63 @@ class CleanClothStockSerializer(serializers.ModelSerializer):
         if val is None and patch and getattr(patch, "beam_loading", None):
             val = patch.beam_loading.warp_rate_per_meter
         return str(val) if val is not None else "0.000000"
+
+    def _get_clean_expense_metrics(self, obj):
+        patch = getattr(obj, "cloth_patch", None)
+        if not patch:
+            return {
+                "expense_per_meter": Decimal("0.000000"),
+                "expense_cost": Decimal("0.000000"),
+                "source_month": "",
+            }
+        alloc_map = self.context.get("_expense_alloc_map")
+        if alloc_map is None:
+            from .services import build_month_expense_allocation_map
+            alloc_map = build_month_expense_allocation_map()
+            self.context["_expense_alloc_map"] = alloc_map
+        p_cache = self.context.setdefault("_patch_expense_metrics_cache", {})
+        if patch.id not in p_cache:
+            p_cache[patch.id] = resolve_patch_expense_metrics(patch, alloc_map)
+        p_metrics = p_cache[patch.id]
+        rate_pm = p_metrics["clean_expense_unit_cost_per_meter"]
+        clean_len = Decimal(str(getattr(obj, "total_length", None) or 0))
+        exp_cost = (clean_len * rate_pm).quantize(Decimal("0.000001")) if clean_len > Decimal("0") else Decimal("0.000000")
+        return {
+            "expense_per_meter": rate_pm,
+            "expense_cost": exp_cost,
+            "source_month": p_metrics["alloc"]["source_expense_month"],
+        }
+
+    def get_expenseCostPerMeter(self, obj):
+        return str(self._get_clean_expense_metrics(obj)["expense_per_meter"])
+
+    def get_expense_cost_per_meter(self, obj):
+        return self.get_expenseCostPerMeter(obj)
+
+    def get_expenseCost(self, obj):
+        return str(self._get_clean_expense_metrics(obj)["expense_cost"])
+
+    def get_expense_cost(self, obj):
+        return self.get_expenseCost(obj)
+
+    def get_unitCostWithExpensePerMeter(self, obj):
+        base_u = Decimal(str(getattr(obj, "unit_cost_per_meter", None) or 0))
+        exp_u = self._get_clean_expense_metrics(obj)["expense_per_meter"]
+        return str((base_u + exp_u).quantize(Decimal("0.000000")))
+
+    def get_unit_cost_with_expense_per_meter(self, obj):
+        return self.get_unitCostWithExpensePerMeter(obj)
+
+    def get_totalCostWithExpense(self, obj):
+        base_c = Decimal(str(getattr(obj, "total_cost", None) or 0))
+        exp_c = self._get_clean_expense_metrics(obj)["expense_cost"]
+        return str((base_c + exp_c).quantize(Decimal("0.000000")))
+
+    def get_total_cost_with_expense(self, obj):
+        return self.get_totalCostWithExpense(obj)
+
+    def get_expenseSourceMonth(self, obj):
+        return self._get_clean_expense_metrics(obj)["source_month"]
 
     def get_setCostBreakdown(self, obj):
         loading = getattr(getattr(obj, "cloth_patch", None), "beam_loading", None)

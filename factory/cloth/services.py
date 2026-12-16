@@ -13,7 +13,7 @@ import logging
 from datetime import timedelta
 from decimal import Decimal
 from django.db import transaction, IntegrityError
-from django.db.models import Sum
+from django.db.models import Count, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -1723,6 +1723,390 @@ def split_cloth_patch(
         )
 
         return patch, children
+
+
+def _prev_year_month(year, month):
+    return (year - 1, 12) if month == 1 else (year, month - 1)
+
+
+def _next_year_month(year, month):
+    return (year + 1, 1) if month == 12 else (year, month + 1)
+
+
+def _ym_str(year, month):
+    return f"{year:04d}-{month:02d}"
+
+
+def _ym_label(year, month):
+    from datetime import date
+    return date(year, month, 1).strftime("%B %Y")
+
+
+def build_month_expense_allocation_map():
+    """
+    Build a cached mapping {(year, month): allocation_dict} across all active
+    expense/production months where Finance Expenses from the PREVIOUS month
+    (e.g. January expenses) apply onto the TARGET month's fabric production
+    (e.g. February production):
+      expense_cost_per_meter = prev_month_expense_total / denominator_meters
+    where denominator_meters = target_month_produced_meters if > 0 else prev_month_produced_meters.
+    """
+    from django.db.models.functions import TruncMonth
+    from factory.expense.models import Expense
+
+    expense_rows = (
+        Expense.objects
+        .annotate(m=TruncMonth("date"))
+        .values("m")
+        .annotate(total=Sum("amount"))
+    )
+    expense_by_ym = {}
+    for row in expense_rows:
+        m_dt = row.get("m")
+        if not m_dt:
+            continue
+        expense_by_ym[(m_dt.year, m_dt.month)] = Decimal(str(row.get("total") or 0))
+
+    patch_rows = (
+        ClothPatch.objects
+        .exclude(status=ClothPatch.StatusChoices.SPLIT)
+        .annotate(m=TruncMonth("patch_date"))
+        .values("m")
+        .annotate(meters=Sum("productive_length"))
+    )
+    meters_by_ym = {}
+    for row in patch_rows:
+        m_dt = row.get("m")
+        if not m_dt:
+            continue
+        meters_by_ym[(m_dt.year, m_dt.month)] = Decimal(str(row.get("meters") or 0))
+
+    target_yms = set(meters_by_ym.keys()) | set(expense_by_ym.keys())
+    for ey, em in list(expense_by_ym.keys()):
+        target_yms.add(_next_year_month(ey, em))
+    today = timezone.localdate()
+    target_yms.add((today.year, today.month))
+
+    alloc_map = {}
+    for year, month in sorted(target_yms):
+        prev_y, prev_m = _prev_year_month(year, month)
+        prev_expense = expense_by_ym.get((prev_y, prev_m), Decimal("0.00"))
+        cur_meters = meters_by_ym.get((year, month), Decimal("0"))
+        prev_meters = meters_by_ym.get((prev_y, prev_m), Decimal("0"))
+
+        if cur_meters > Decimal("0"):
+            denom = cur_meters
+            denom_src = "current_month"
+        elif prev_meters > Decimal("0"):
+            denom = prev_meters
+            denom_src = "previous_month"
+        else:
+            denom = Decimal("0")
+            denom_src = "none"
+
+        if prev_expense > Decimal("0") and denom > Decimal("0"):
+            rate_pm = (prev_expense / denom).quantize(Decimal("0.000001"))
+        else:
+            rate_pm = Decimal("0.000000")
+
+        alloc_map[(year, month)] = {
+            "production_year": year,
+            "production_month": _ym_str(year, month),
+            "production_month_label": _ym_label(year, month),
+            "source_expense_year": prev_y,
+            "source_expense_month": _ym_str(prev_y, prev_m),
+            "source_expense_month_label": _ym_label(prev_y, prev_m),
+            "source_expense_total": prev_expense.quantize(Decimal("0.01")),
+            "current_month_meters": cur_meters.quantize(Decimal("0.000000")),
+            "previous_month_meters": prev_meters.quantize(Decimal("0.000000")),
+            "denominator_meters": denom.quantize(Decimal("0.000000")),
+            "denominator_source": denom_src,
+            "expense_cost_per_meter": rate_pm,
+        }
+    return alloc_map
+
+
+def resolve_date_expense_allocation(target_date, cache_map=None):
+    if cache_map is None:
+        cache_map = build_month_expense_allocation_map()
+    if not target_date:
+        target_date = timezone.localdate()
+    key = (target_date.year, target_date.month)
+    if key in cache_map:
+        return cache_map[key]
+    prev_y, prev_m = _prev_year_month(target_date.year, target_date.month)
+    return {
+        "production_year": target_date.year,
+        "production_month": _ym_str(target_date.year, target_date.month),
+        "production_month_label": _ym_label(target_date.year, target_date.month),
+        "source_expense_year": prev_y,
+        "source_expense_month": _ym_str(prev_y, prev_m),
+        "source_expense_month_label": _ym_label(prev_y, prev_m),
+        "source_expense_total": Decimal("0.00"),
+        "current_month_meters": Decimal("0.000000"),
+        "previous_month_meters": Decimal("0.000000"),
+        "denominator_meters": Decimal("0.000000"),
+        "denominator_source": "none",
+        "expense_cost_per_meter": Decimal("0.000000"),
+    }
+
+
+def resolve_patch_expense_metrics(cloth_patch, cache_map=None):
+    """
+    Resolve applied Finance Expense overhead for a ClothPatch based on its patch_date
+    (previous month's expenses allocated onto target month's produced meters).
+    """
+    alloc = resolve_date_expense_allocation(getattr(cloth_patch, "patch_date", None), cache_map)
+    rate_pm = alloc["expense_cost_per_meter"]
+    productive = Decimal(str(getattr(cloth_patch, "productive_length", None) or 0))
+    defected = max(Decimal("0"), Decimal(str(getattr(cloth_patch, "defected_allocated_length", None) or 0)))
+    sampled = max(Decimal("0"), Decimal(str(getattr(cloth_patch, "sample_length", None) or 0)))
+    usable = max(Decimal("0"), productive - defected - sampled)
+
+    if str(getattr(cloth_patch, "status", "")) == ClothPatch.StatusChoices.SPLIT or usable <= Decimal("0"):
+        return {
+            "alloc": alloc,
+            "expense_cost_per_meter": rate_pm,
+            "clean_expense_unit_cost_per_meter": rate_pm,
+            "expense_cost": Decimal("0.000000"),
+        }
+
+    total_patch_expense = (productive * rate_pm).quantize(Decimal("0.000001"))
+    clean_expense_pm = (
+        (total_patch_expense / usable).quantize(Decimal("0.000001"))
+        if usable > Decimal("0")
+        else rate_pm
+    )
+    return {
+        "alloc": alloc,
+        "expense_cost_per_meter": rate_pm,
+        "clean_expense_unit_cost_per_meter": clean_expense_pm,
+        "expense_cost": total_patch_expense,
+    }
+
+
+def compute_cloth_expense_allocation_report(month_str=None, cloth_name_id=None):
+    """
+    Build Daily & Monthly Expense Cost allocation report for Cloth Stock:
+      - Selected production month's previous-month Finance Expense pool & category breakdown
+      - Daily breakdown of cloth production, base fabric cost, applied expense cost,
+        daily overhead benchmark, and total cost per meter
+      - Monthly breakdown across all active months
+    """
+    import calendar
+    from datetime import date as dt_date
+    from factory.expense.models import Expense
+
+    alloc_map = build_month_expense_allocation_map()
+    today = timezone.localdate()
+
+    target_year, target_month = today.year, today.month
+    if month_str and "-" in str(month_str):
+        try:
+            parts = str(month_str).strip().split("-")
+            y_val, m_val = int(parts[0]), int(parts[1])
+            if 1 <= m_val <= 12 and 2000 <= y_val <= 2100:
+                target_year, target_month = y_val, m_val
+        except Exception:
+            pass
+
+    selected_alloc = resolve_date_expense_allocation(dt_date(target_year, target_month, 1), alloc_map)
+    prev_y, prev_m = selected_alloc["source_expense_year"], selected_alloc["source_expense_month"]
+    prev_month_int = int(prev_m.split("-")[1])
+
+    # Category breakdown for the source (previous) month
+    prev_cat_rows = (
+        Expense.objects
+        .filter(date__year=prev_y, date__month=prev_month_int)
+        .values("category")
+        .annotate(total=Sum("amount"), count=Count("id"))
+    )
+    source_by_category = {
+        cat: "0.00" for cat, _ in Expense.Category.choices
+    }
+    source_expense_count = 0
+    for row in prev_cat_rows:
+        cat_name = row.get("category") or "Other"
+        source_by_category[cat_name] = str(Decimal(str(row.get("total") or 0)).quantize(Decimal("0.01")))
+        source_expense_count += int(row.get("count") or 0)
+
+    # Expenses logged on individual dates in target month (informational daily spend)
+    target_month_exp_by_date = {
+        row["date"]: Decimal(str(row["total"] or 0)).quantize(Decimal("0.01"))
+        for row in (
+            Expense.objects
+            .filter(date__year=target_year, date__month=target_month)
+            .values("date")
+            .annotate(total=Sum("amount"))
+        )
+    }
+
+    days_in_month = calendar.monthrange(target_year, target_month)[1]
+    daily_overhead_budget = (
+        (selected_alloc["source_expense_total"] / Decimal(days_in_month)).quantize(Decimal("0.01"))
+        if days_in_month > 0
+        else Decimal("0.00")
+    )
+
+    # Fetch non-split patches for all months (for monthly summary) and target month (for daily rows)
+    base_patch_qs = (
+        ClothPatch.objects
+        .exclude(status=ClothPatch.StatusChoices.SPLIT)
+        .select_related("cloth_name", "beam_loading", "beam_loading__sizing_outcome", "beam_loading__sizing_outcome__yarn_outcome")
+    )
+    if cloth_name_id:
+        base_patch_qs = base_patch_qs.filter(cloth_name_id=cloth_name_id)
+
+    month_stats = {}
+    daily_map = {}
+
+    for p in base_patch_qs.order_by("patch_date", "id"):
+        if not p.patch_date:
+            continue
+        ym_key = (p.patch_date.year, p.patch_date.month)
+        p_meters = Decimal(str(p.productive_length or 0))
+        p_base_cost = resolve_patch_full_cost(p)
+        p_alloc = resolve_date_expense_allocation(p.patch_date, alloc_map)
+        p_exp_rate = p_alloc["expense_cost_per_meter"]
+        p_exp_cost = (p_meters * p_exp_rate).quantize(Decimal("0.000001"))
+
+        ms = month_stats.setdefault(
+            ym_key,
+            {
+                "meters": Decimal("0"),
+                "base_cost": Decimal("0"),
+                "applied_expense": Decimal("0"),
+                "patches_count": 0,
+            },
+        )
+        ms["meters"] += p_meters
+        ms["base_cost"] += p_base_cost
+        ms["applied_expense"] += p_exp_cost
+        ms["patches_count"] += 1
+
+        if ym_key == (target_year, target_month):
+            d_entry = daily_map.setdefault(
+                p.patch_date,
+                {
+                    "date": p.patch_date,
+                    "patches_count": 0,
+                    "produced_meters": Decimal("0"),
+                    "base_cost": Decimal("0"),
+                    "applied_expense": Decimal("0"),
+                    "qualities": set(),
+                },
+            )
+            d_entry["patches_count"] += 1
+            d_entry["produced_meters"] += p_meters
+            d_entry["base_cost"] += p_base_cost
+            d_entry["applied_expense"] += p_exp_cost
+            if p.cloth_name:
+                d_entry["qualities"].add(p.cloth_name.name)
+
+    daily_rows = []
+    for d_key in sorted(daily_map.keys(), reverse=True):
+        item = daily_map[d_key]
+        meters = item["produced_meters"]
+        base_cost = item["base_cost"].quantize(Decimal("0.01"))
+        applied_exp = item["applied_expense"].quantize(Decimal("0.01"))
+        tot_cost = (base_cost + applied_exp).quantize(Decimal("0.01"))
+        base_cpm = (base_cost / meters).quantize(Decimal("0.0001")) if meters > Decimal("0") else Decimal("0.0000")
+        tot_cpm = (tot_cost / meters).quantize(Decimal("0.0001")) if meters > Decimal("0") else Decimal("0.0000")
+        daily_rows.append({
+            "date": str(d_key),
+            "patchesCount": item["patches_count"],
+            "producedMeters": str(meters.quantize(Decimal("0.01"))),
+            "qualities": sorted(item["qualities"]),
+            "baseFabricCost": str(base_cost),
+            "expenseCostPerMeter": str(selected_alloc["expense_cost_per_meter"]),
+            "appliedExpenseCost": str(applied_exp),
+            "dailyOverheadBudget": str(daily_overhead_budget),
+            "expenseLoggedOnDate": str(target_month_exp_by_date.get(d_key, Decimal("0.00"))),
+            "totalProductionCost": str(tot_cost),
+            "baseCostPerMeter": str(base_cpm),
+            "costPerMeterWithExpense": str(tot_cpm),
+        })
+
+    monthly_rows = []
+    available_months = []
+    for ym_key in sorted(alloc_map.keys(), reverse=True):
+        a = alloc_map[ym_key]
+        ms = month_stats.get(ym_key, {
+            "meters": Decimal("0"),
+            "base_cost": Decimal("0"),
+            "applied_expense": Decimal("0"),
+            "patches_count": 0,
+        })
+        m_meters = ms["meters"]
+        m_base = ms["base_cost"].quantize(Decimal("0.01"))
+        m_exp = ms["applied_expense"].quantize(Decimal("0.01"))
+        m_tot = (m_base + m_exp).quantize(Decimal("0.01"))
+        m_base_cpm = (m_base / m_meters).quantize(Decimal("0.0001")) if m_meters > Decimal("0") else Decimal("0.0000")
+        m_tot_cpm = (m_tot / m_meters).quantize(Decimal("0.0001")) if m_meters > Decimal("0") else Decimal("0.0000")
+        monthly_rows.append({
+            "productionMonth": a["production_month"],
+            "productionMonthLabel": a["production_month_label"],
+            "sourceExpenseMonth": a["source_expense_month"],
+            "sourceExpenseMonthLabel": a["source_expense_month_label"],
+            "sourceExpenseTotal": str(a["source_expense_total"]),
+            "producedMeters": str(m_meters.quantize(Decimal("0.01"))),
+            "denominatorMeters": str(a["denominator_meters"].quantize(Decimal("0.01"))),
+            "denominatorSource": a["denominator_source"],
+            "expenseCostPerMeter": str(a["expense_cost_per_meter"]),
+            "appliedExpenseCost": str(m_exp),
+            "baseFabricCost": str(m_base),
+            "totalProductionCost": str(m_tot),
+            "baseCostPerMeter": str(m_base_cpm),
+            "costPerMeterWithExpense": str(m_tot_cpm),
+            "patchesCount": ms["patches_count"],
+        })
+        available_months.append({
+            "value": a["production_month"],
+            "label": a["production_month_label"],
+        })
+
+    sel_ms = month_stats.get((target_year, target_month), {
+        "meters": Decimal("0"),
+        "base_cost": Decimal("0"),
+        "applied_expense": Decimal("0"),
+        "patches_count": 0,
+    })
+    sel_meters = sel_ms["meters"]
+    sel_base = sel_ms["base_cost"].quantize(Decimal("0.01"))
+    sel_exp = sel_ms["applied_expense"].quantize(Decimal("0.01"))
+    sel_tot = (sel_base + sel_exp).quantize(Decimal("0.01"))
+    sel_base_cpm = (sel_base / sel_meters).quantize(Decimal("0.0001")) if sel_meters > Decimal("0") else Decimal("0.0000")
+    sel_tot_cpm = (sel_tot / sel_meters).quantize(Decimal("0.0001")) if sel_meters > Decimal("0") else Decimal("0.0000")
+
+    return {
+        "selectedMonth": {
+            "productionMonth": selected_alloc["production_month"],
+            "productionMonthLabel": selected_alloc["production_month_label"],
+            "sourceExpenseMonth": selected_alloc["source_expense_month"],
+            "sourceExpenseMonthLabel": selected_alloc["source_expense_month_label"],
+            "sourceExpenseTotal": str(selected_alloc["source_expense_total"]),
+            "sourceExpenseCount": source_expense_count,
+            "sourceExpenseByCategory": source_by_category,
+            "currentMonthProducedMeters": str(selected_alloc["current_month_meters"].quantize(Decimal("0.01"))),
+            "previousMonthProducedMeters": str(selected_alloc["previous_month_meters"].quantize(Decimal("0.01"))),
+            "denominatorMeters": str(selected_alloc["denominator_meters"].quantize(Decimal("0.01"))),
+            "denominatorSource": selected_alloc["denominator_source"],
+            "expenseCostPerMeter": str(selected_alloc["expense_cost_per_meter"]),
+            "daysInMonth": days_in_month,
+            "dailyOverheadBudget": str(daily_overhead_budget),
+            "selectedScopeMeters": str(sel_meters.quantize(Decimal("0.01"))),
+            "selectedScopeBaseCost": str(sel_base),
+            "selectedScopeAppliedExpense": str(sel_exp),
+            "selectedScopeTotalCost": str(sel_tot),
+            "selectedScopeAvgBaseCostPerMeter": str(sel_base_cpm),
+            "selectedScopeAvgTotalCostPerMeter": str(sel_tot_cpm),
+            "patchesCount": sel_ms["patches_count"],
+        },
+        "dailyBreakdown": daily_rows,
+        "monthlyBreakdown": monthly_rows,
+        "availableMonths": available_months,
+    }
+
 
 
 
